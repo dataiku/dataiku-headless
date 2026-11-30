@@ -23,7 +23,7 @@ project keys, credentials or customer names anywhere in this description.
 <!-- Live verification on a real Dataiku instance is required for changes affecting runtime behavior. Unit tests supplement live verification; they do not replace it. Changes that do not affect runtime behavior (e.g. documentation-only updates) may mark live verification "n/a" with a reason and describe the relevant checks instead. -->
 
 - **Tests:** <!-- focused tests added or changed; each new regression test fails without the fix -->
-- **Live verification:** <!-- verdict and checks in your own words, DSS version and node type only. No host, project key, object name, count or output from the instance. If required verification was not run, explain why. -->
+- **Live verification:** <!-- verdict and checks in your own words, Dataiku version and node type only. No host, project key, object name, count or output from the instance. If required verification was not run, explain why. -->
 - **Not exercised:** <!-- anything the claim covers that was not run live, with the reason -->
 
 ## Risk
