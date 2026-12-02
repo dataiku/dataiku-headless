@@ -7,9 +7,8 @@ desktop app, in either Codex or Work mode.
 
 Have your Dataiku instance URL and personal API key ready. Do not paste the key
 into the conversation. Dataiku Headless also needs network access to the instance
-and [uv 0.12.0 or later](https://docs.astral.sh/uv/getting-started/installation/#standalone-installer).
-The setup flow checks for uv and, with your approval, can install or update it
-using Astral's official instructions.
+and [uv 0.12.0 or later](https://docs.astral.sh/uv/getting-started/installation/).
+The setup flow checks for uv and, with your approval, can install it.
 
 ## Install
 
