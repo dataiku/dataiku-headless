@@ -48,6 +48,12 @@ On Automation, use the relevant inspection/execution guide without creating or e
 8. For tasks that span multiple object types, keep one primary guide and read supporting guides for dependent objects or job/run follow-up.
 9. Completion status is not enough. Validate by re-reading the changed object and comparing it with what the user asked for. Where the request is specific about names, titles, or values, check them in the saved settings or a data sample, and mention any requirement you could not confirm. Use `./references/jobs.md` when execution may still be in progress.
 
+## When `execute` is available
+
+For several related reads or a build followed by verification, call the Dataiku MCP server's `execute` tool using the name advertised by your host. Keep single calls direct. Use `get_schema` for unfamiliar arguments. Inside the script, use bare Dataiku tool names such as `await call_tool("list_datasets", project)`, where `project` holds the arguments. Results are already decoded. Return only the fields needed for the next decision.
+
+Make scripts safe to rerun. Check before creating, and keep an uncertain write in its own call. Completed writes persist after a script error. For pending Cobuild work, poll the exact turn inside the script and return its IDs for recovery. Follow the [Cobuild guide](./references/cobuild.md) for questions and confirmations.
+
 ## Design Guide Routing
 
 | User intent | Guide to read next |

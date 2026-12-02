@@ -97,6 +97,17 @@ If your organization provides a custom Dataiku Headless plugin, follow its
 setup instructions. For more connection options, see
 [Connecting to Dataiku](docs/connecting-to-dataiku.md).
 
+### Optional code mode
+
+Set `DKU_MCP_CODE_MODE=1` in the MCP server environment and restart it to add
+`execute` and `get_schema`. An assistant can then chain calls in a sandboxed
+Python script and return a small result. Every direct tool stays available.
+
+One approval can authorize every write in a script, including deletion and
+overwrite. Completed writes persist if a later call fails. Leave the variable
+unset for per-call approvals through your assistant. See [code mode](docs/capabilities.md)
+for limits and an example.
+
 ## Contributing
 
 See [Contributing](CONTRIBUTING.md) to report an issue or open a pull request.

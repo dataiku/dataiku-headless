@@ -15,6 +15,7 @@
 """FastMCP server construction, request middleware, and transport startup."""
 
 import logging
+import os
 from pathlib import Path
 from typing import Any
 
@@ -141,6 +142,10 @@ class RequestContextMiddleware(Middleware):
 
 
 mcp = FastMCP("Dataiku", middleware=[RequestContextMiddleware()])
+if os.getenv("DKU_MCP_CODE_MODE") == "1":
+    from .code_mode import add_code_mode
+
+    add_code_mode(mcp)
 
 
 def run_stdio_server(settings_path: Path | None = None):
