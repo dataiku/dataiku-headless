@@ -52,7 +52,7 @@ On Automation, use the relevant inspection/execution guide without creating or e
 
 For several related reads or a build followed by verification, call the Dataiku MCP server's `execute` tool using the name advertised by your host. Keep single calls direct. Use `get_schema` for unfamiliar arguments. Inside the script, use bare Dataiku tool names such as `await call_tool("list_datasets", project)`, where `project` holds the arguments. Results are already decoded. Return only the fields needed for the next decision.
 
-Make scripts safe to rerun. Check before creating, and keep an uncertain write in its own call. Completed writes persist after a script error. For pending Cobuild work, poll the exact turn inside the script and return its IDs for recovery. Follow the [Cobuild guide](./references/cobuild.md) for questions and confirmations.
+Make scripts safe to rerun. Check before creating, and keep an uncertain write in its own call. Completed writes persist after a script error. Keep nested waits, such as `wait_for_job` timeouts, well inside the 660-second script deadline: a timed-out script returns nothing, so recover with `list_jobs` or `list_cobuild_conversations`. For pending Cobuild work, poll the exact turn inside the script and return its IDs for recovery. Follow the [Cobuild guide](./references/cobuild.md) for questions and confirmations.
 
 ## Design Guide Routing
 

@@ -26,12 +26,13 @@ counts toward the separate 660-second script deadline. Configure the client's MC
 tool timeout to at least 660 seconds for long scripts.
 
 A script can call every Dataiku tool, including writes and Cobuild. It cannot
-start another script. Each nested call pins the then-selected instance and runs
-the same permission checks, token exchange and argument validation as a direct
-call. Keep the instance selection stable while a script is running.
+start another script or call `switch_instance`. Every nested call uses the
+instance that was selected when the script started, and runs the same
+permission checks, token exchange and argument validation as a direct call.
 
 Hosts see `execute` as potentially destructive. Approval applies to the whole
 script, including deletes and overwrites. Completed writes persist after errors,
-timeouts and cancellation. Check what changed before retrying. Recover jobs
-and Cobuild turns by ID. Leave code mode off when each write needs its own host
-approval.
+timeouts and cancellation. Check what changed before retrying. A timed-out
+script returns no IDs, so find its jobs with `list_jobs` and its Cobuild turns
+with `list_cobuild_conversations`. Keep nested waits well inside the deadline.
+Leave code mode off when each write needs its own host approval.

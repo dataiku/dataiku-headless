@@ -105,7 +105,7 @@ Python script and return a small result. Every direct tool stays available.
 
 One approval can authorize every write in a script, including deletion and
 overwrite. Completed writes persist if a later call fails. Leave the variable
-unset for per-call approvals through your assistant. See [code mode](docs/capabilities.md)
+unset for per-call approvals through your assistant. See [code mode](docs/code-mode.md)
 for limits and an example.
 
 ## Contributing

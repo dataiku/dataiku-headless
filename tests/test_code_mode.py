@@ -114,31 +114,35 @@ return c["conversation_id"]
                 "alice",
             )
             assert exchange.await_count == 3
-            # A change in the selected instance applies at the next nested dispatch.
+            # A selection change during a script does not move its later calls.
             project.get_variables.side_effect = lambda: (
                 selection[issuer].update(alice="automation") or {}
             )
-            error = await client.call_tool(
+            pinned = await client.call_tool(
                 "execute",
                 {
                     "code": """
 p = {"project_key": "EXAMPLE"}
 await call_tool("get_project_variables", p)
-return await call_tool("start_cobuild_conversation", p)
+c = await call_tool("start_cobuild_conversation", p)
+return c["conversation_id"]
 """
                 },
+            )
+            assert pinned.content[0].text == "conversation"
+            assert exchange.await_count == 5
+            switch = await client.call_tool(
+                "execute",
+                {"code": 'return await call_tool("switch_instance", {"name": "x"})'},
                 raise_on_error=False,
             )
-            assert (
-                error.is_error
-                and "unavailable for instance type 'automation'"
-                in error.content[0].text
+            assert switch.is_error and "cannot call switch_instance" in (
+                switch.content[0].text
             )
-            assert exchange.await_count == 4
 
     asyncio.run(verify())
     project.set_variables.assert_called_once_with({"standard": {"limit": 4}})
-    project.new_cobuild_conversation.assert_called_once()
+    assert project.new_cobuild_conversation.call_count == 2
 
 
 def test_script_failure_preserves_completed_calls_and_bounds_dispatch(capfd):
@@ -163,7 +167,7 @@ def test_script_failure_preserves_completed_calls_and_bounds_dispatch(capfd):
                     "could not save",
                 ),
                 ("await call_tool('missing', {})", "missing"),
-                ("await call_tool('execute', {})", "another execute"),
+                ("await call_tool('execute', {})", "cannot call execute"),
                 (
                     "for i in range(51):\n    await call_tool('save', {})",
                     "50 tool calls",

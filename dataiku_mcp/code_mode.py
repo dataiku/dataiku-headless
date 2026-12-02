@@ -67,18 +67,18 @@ def add_code_mode(mcp: FastMCP) -> None:
         calls = 0
         pending = set()
 
-        async def call_tool(name: str, params: dict) -> Any:
+        async def call_tool(name: str, params: dict | None = None) -> Any:
             nonlocal calls
             calls += 1
             if calls > MAX_TOOL_CALLS:
                 raise ToolError(
                     f"Script exceeds the limit of {MAX_TOOL_CALLS} tool calls."
                 )
-            if name == "execute":
-                raise ToolError("A script cannot start another execute script.")
+            if name in ("execute", "switch_instance"):
+                raise ToolError(f"A script cannot call {name}.")
             # Monty can drop a host callback on cancellation. Own the dispatch task
             # so it unwinds its request context and releases the nested tool.
-            task = asyncio.create_task(ctx.fastmcp.call_tool(name, params))
+            task = asyncio.create_task(ctx.fastmcp.call_tool(name, params or {}))
             pending.add(task)
             task.add_done_callback(pending.discard)
             result = await task

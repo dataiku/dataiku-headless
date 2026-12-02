@@ -32,7 +32,7 @@ docs/*
 !docs/self-hosting/
 docs/self-hosting/*
 !docs/self-hosting/http-deployment.md
-!docs/capabilities.md
+!docs/code-mode.md
 !docs/installation.md
 !docs/connecting-to-dataiku.md
 !docs/getting-started/
