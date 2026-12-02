@@ -72,7 +72,9 @@ Once connected, use your own project and dataset names in requests such as:
 ## Get started
 
 1. **Install and connect Dataiku Headless.** Follow the guide for your assistant
-   [above](#about-dataiku-headless).
+   [above](#about-dataiku-headless). If uv is missing, setup links to
+   [Astral's standalone installer instructions](https://docs.astral.sh/uv/getting-started/installation/#standalone-installer);
+   install it, then resume setup.
 2. **Start with a project.** Ask your agent to show the projects you can access,
    then describe what you want to explore or build.
 
