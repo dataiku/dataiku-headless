@@ -25,6 +25,10 @@ the blueprint ID. List its versions before choosing one to fork.
 3. Read `get_blueprint_version` with **`for_edit: true`**. The `trace` gives
    status and lineage. Edit the `definition`, keep its blueprint and version IDs,
    and save the complete, unredacted definition with `update_blueprint_version`.
+   If the definition contains `__DATAIKU_REDACTED__`, use a scoped operation for
+   the requested edit if one exists. Otherwise, stop and tell the user that
+   Headless can’t safely make this change from the redacted definition. Keep the
+   marker intact.
 4. Read the draft back and check the affected field, step, or view. Configure any
    [signoff gates](./signoffs.md) on the intended steps. If activation was
    requested, use `set_blueprint_version_status` and verify `trace.status`.

@@ -20,7 +20,13 @@ determine what they may read or change. [Govern permissions](https://doc.dataiku
 | Which assignment rules are specific to this one governed project? | Open the artifact's **Role assignments** page in Govern. The public Python SDK lacks artifact-level assignment methods and effective-role audits. |
 
 To change one blueprint role binding, edit its entry in the complete assignment
-definition and preserve the other entries. `delete_role_assignments` removes
+definition and preserve the other entries.
+If the definition contains `__DATAIKU_REDACTED__`, use a scoped operation for
+the requested edit if one exists. Otherwise, stop and tell the user that
+Headless can’t safely make this change from the redacted definition. Keep the
+marker intact.
+
+`delete_role_assignments` removes
 every binding on that blueprint. For an unconditional rule, use empty
 `criteria` and `fieldIds` lists and identify the principals in `userContainers`.
 Check the saved rule. On Govern 15, the global architect permission is

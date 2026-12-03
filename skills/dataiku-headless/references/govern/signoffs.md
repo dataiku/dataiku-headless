@@ -57,6 +57,11 @@ then read it with `get_signoff_configuration`. To edit it, pass the complete
 configuration to `update_signoff_configuration`. For a new gate, use
 `create_signoff_configuration` with a step ID and omit the configuration's own ID.
 
+If the definition contains `__DATAIKU_REDACTED__`, use a scoped operation for
+the requested edit if one exists. Otherwise, stop and tell the user that
+Headless can’t safely make this change from the redacted definition. Keep the
+marker intact.
+
 Each entry in `feedbackUsersGroups` has an ID, a nonempty title, and users. The ID identifies
 the feedback group when recording or delegating feedback. The `approvers` list is
 flat. Both accept `usersContainer` entries. Use lowercase `user` with `login`,
