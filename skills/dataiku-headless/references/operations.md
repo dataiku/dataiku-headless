@@ -43,12 +43,12 @@ execute a mutation. Backend permissions remain authoritative. server_support is
 unknown until actual read-only evidence establishes availability; do not infer a
 missing feature from a single 404 or probe with writes.
 
-## Coverage and transport
+## Coverage
 
 - [Deployer](./deployer.md): 14 public SDK operations for Project/API Deployer,
   including deployment future polling and API endpoint test execution. Select a Deployer profile even when it
-  shares a URL with a Design or Automation node. Supports stdio and HTTP.
-- [Govern](./govern.md): 87 public SDK operations for artifacts, blueprints, signoffs and supporting administration. Govern requires stdio; HTTP execution is rejected before backend token exchange.
+  shares a URL with a Design or Automation node.
+- [Govern](./govern.md): 87 public SDK operations for artifacts, blueprints, signoffs and supporting administration.
 
 Adapters use public Python SDK methods only. Do not fall back to direct endpoint
 calls or another identity when coverage is missing. Project construction remains
