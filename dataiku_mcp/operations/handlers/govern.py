@@ -74,6 +74,16 @@ _GOVERN_VALIDATION_REFUSALS = {
     "The sign-off must be waiting for an approval to approve it",
     "The sign-off must be already approved or rejected or abandoned to delete the approval",
     "The sign-off must have an approval to delete it",
+    "The sign-off must not be past waiting for feedback to delegate to a new user",
+    "The sign-off must not be past waiting for approval to delegate to a new user",
+}
+
+# Fixed server texts with no object ID or submitted value.
+_GOVERN_LICENSE_REFUSALS = {
+    "Your license does not allow you to use Govern",
+    "Your license does not allow you to use the Govern Blueprint Designer",
+    "Your license does not allow you to use the Action Designer",
+    "Your license does not allow you to use the sign-off recurrence",
 }
 
 
@@ -83,6 +93,11 @@ def govern_error_text(exc: Exception) -> str:
         error_type, _, message = str(exc).partition(": ")
         if error_type == "com.dataiku.dip.server.controllers.NotFoundException":
             return "Govern could not find the requested object. Check the object ID."
+        if (
+            error_type.endswith("LicenseLimitException")
+            and message in _GOVERN_LICENSE_REFUSALS
+        ):
+            return message
         if (
             error_type
             == "com.dataiku.gh.core.services.validation.errors.ValidationException"

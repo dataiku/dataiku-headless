@@ -438,6 +438,14 @@ def test_govern_not_found_reports_reason_without_echoing_id_or_retrying(monkeypa
             "The sign-off must be waiting for feedback",
         ),
         (
+            "The sign-off must not be past waiting for feedback to delegate to a new user",
+            "The sign-off must not be past waiting for feedback to delegate to a new user",
+        ),
+        (
+            "The sign-off must not be past waiting for approval to delegate to a new user",
+            "The sign-off must not be past waiting for approval to delegate to a new user",
+        ),
+        (
             f"A sign-off already exists for id {SECRET}",
             "A sign-off already exists. Read the existing sign-off for this step.",
         ),
@@ -454,6 +462,27 @@ def test_govern_not_found_reports_reason_without_echoing_id_or_retrying(monkeypa
 def test_govern_validation_refusals_expose_only_the_known_reason(detail, expected):
     error = DataikuException(
         f"com.dataiku.gh.core.services.validation.errors.ValidationException: {detail}"
+    )
+    assert govern.govern_error_text(error) == expected
+
+
+@pytest.mark.parametrize(
+    ("detail", "expected"),
+    [
+        (
+            "Your license does not allow you to use the Govern Blueprint Designer",
+            "Your license does not allow you to use the Govern Blueprint Designer",
+        ),
+        (
+            f"Your license does not allow you to govern item `{SECRET}`",
+            "Govern could not complete the request. Check the object, permissions and workflow state.",
+        ),
+    ],
+)
+def test_govern_license_refusals_expose_only_the_fixed_texts(detail, expected):
+    error = DataikuException(
+        "com.dataiku.dip.server.services.licensing."
+        f"LimitsStatusComputer$LicenseLimitException: {detail}"
     )
     assert govern.govern_error_text(error) == expected
 
