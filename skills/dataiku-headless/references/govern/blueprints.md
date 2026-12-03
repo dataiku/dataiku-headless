@@ -65,7 +65,8 @@ Preserve both lists and verify any downstream effect before retrying.
 
 For an action button, match its `actionId` to the action definition and give it
 a nonempty label. Its script gets context from `get_artifact_action_handler()`
-in `govern.core.artifact_action_handler` and reports `status` and `message`.
+in `govern.core.artifact_action_handler`. Read `enrichedArtifact`, `params`, and
+`client` from that handler and report `status` and `message`.
 Verify that the button runs. [Blueprint version design and editor samples](https://doc.dataiku.com/dss/latest/governance/blueprint-designer/blueprint-version-design.html)
 
 ## Capture a version

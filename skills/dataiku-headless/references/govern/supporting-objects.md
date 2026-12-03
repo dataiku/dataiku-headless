@@ -54,15 +54,18 @@ First define the item filters, field projections, breakdowns,
 and measures. Then select the breakdown and measure in the chart. A table can
 fetch its own columns even when the chart is missing a projection. By default,
 only item IDs are projected. Subgrids inherit their parent's data settings
-unless overridden. A matrix needs two breakdown dimensions. Converting a
+unless overridden. Standard charts use `type`, `breakdownId`, and `measureId`.
+Bar, line, pie, and area charts join multiple dimensions into one label.
+A matrix needs two dimensions. For grouped or stacked series, two measures,
+or custom styling, use `type: custom` with `chartConfiguration`. Converting a
 standard chart to custom JavaScript is irreversible. Test the saved chart, filters, and drill-down on the page with real data.
 The designer can save a script that fails at runtime. [Custom page design](https://doc.dataiku.com/dss/latest/governance/custom-pages.html)
 
 | Part | What to check |
 | --- | --- |
 | Data | Dimensions refer to projection IDs. For workflow steps, the projection’s `transformFunction` must return the step ID. A field filter uses `fieldId`, `conditionType`, and `condition`. |
-| Measures | Use a built-in count, sum, average, min, max, median, or standard deviation when it fits. A custom aggregation supplies `initial`, `add`, and `remove`. |
-| Rendering | Register the breakdowns with `registerBreakdowns` before calling `build`. Use `tabular` for named values or `multitabular` for dimension columns, then draw with `chartInstance`. |
+| Measures | Use a built-in count, sum, average, min, max, median, or standard deviation when it fits. For `aggregation-custom`, the `customFunction` returns `initial`, `add`, and `remove`. |
+| Rendering | Register the breakdowns with `registerBreakdowns` before calling `build(breakdownId, measureId, format)`. Use `tabular` for entries with `name`, `value`, and `drilldownValue`, or `multitabular` for rows of dimension values followed by the measure, then draw with `chartInstance`. |
 | Selection | Retain each item's `drilldownValue` for `drilldown.toggle` and `drilldown.isSelected`. With shared data settings, selection highlights the same breakdown and filters other breakdowns. |
 
 ## Files and time series
