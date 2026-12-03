@@ -473,7 +473,7 @@ def test_govern_backend_failure_hides_sensitive_message(monkeypatch):
     assert "Backend diagnostic" not in text
 
 
-def test_govern_write_failure_asks_to_reread(monkeypatch):
+def test_govern_locked_artifact_reports_reason_and_asks_to_reread(monkeypatch):
     class Artifact:
         def delete(self):
             raise DataikuException(
@@ -491,7 +491,7 @@ def test_govern_write_failure_asks_to_reread(monkeypatch):
         {"artifact_id": "ar.1"},
         "run_write_operation",
     )
-    assert "Govern could not complete the request" in text
+    assert "Govern request failed: Artifact is locked" in text
     assert "Re-read the affected object before retrying" in text
 
 

@@ -64,9 +64,10 @@ def verified_govern_info(client: GovernClient) -> dict:
     return info
 
 
-# Fixed messages from Govern's SignoffsService. Match the complete message so
+# Match the complete validation message so
 # additional diagnostics or submitted values never reach the agent.
-_GOVERN_SIGNOFF_REFUSALS = {
+_GOVERN_VALIDATION_REFUSALS = {
+    "Artifact is locked",
     "The sign-off must be waiting for feedback",
     "The sign-off must be waiting for feedback to edit a feedback",
     "The sign-off must be waiting for feedback to delete a feedback",
@@ -86,7 +87,7 @@ def govern_error_text(exc: Exception) -> str:
             error_type
             == "com.dataiku.gh.core.services.validation.errors.ValidationException"
         ):
-            if message in _GOVERN_SIGNOFF_REFUSALS:
+            if message in _GOVERN_VALIDATION_REFUSALS:
                 return message
             # These server messages end with an object ID. Keep only the reason.
             if message.startswith("A sign-off already exists for id "):
