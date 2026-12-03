@@ -25,7 +25,7 @@ with the parent. Hiding a parent also hides its children. Their records still ex
    On Govern 15, `creationRevision` and `lastModificationRevision` identify the
    actor and timestamp for the first and latest changes. Use the UI timeline for intervening events.
 
-For example, these are arguments to `govern.search_artifacts` for a name search. Add `field_id` to match a specific field.
+For example, these are arguments to `govern.search_artifacts` for a text search. Check the returned names when identifying one item.
 
 ```json
 {
@@ -33,6 +33,28 @@ For example, these are arguments to `govern.search_artifacts` for a name search.
   "include_workflow": true
 }
 ```
+
+Use `describe_operation` for search filters and sort options. Within
+`field_filters`, omit `field_id` to match names and field values, or supply it to search one field; set `negate` or
+`case_sensitive` when needed. For field sorting, pass
+`{"type":"field","direction":"ASC","fields":[{"blueprint_id":"…","field_id":"…"}]}`
+using discovered IDs. [Artifact search examples](https://developer.dataiku.com/latest/concepts-and-examples/govern/govern-artifacts/govern-artifact-search.html)
+
+## Govern a synced item
+
+Read the source item with `get_artifact`. Match the project and, when applicable,
+the specific model, agent, or bundle version. If `fields.governed_by` contains an
+artifact ID, use that ID for the [workflow and sign-offs](./signoffs.md).
+
+If the link is empty, ask the operator to select the source item and choose
+**Govern**. Find projects in **Governable items**, models in **Model registry**,
+agents in **Agent registry**, and bundles in **Bundle registry**.
+[Govern navigation](https://doc.dataiku.com/dss/latest/governance/navigation.html)
+
+The public Govern REST API and Python SDK currently lack this enrollment
+action. Creating a standalone artifact with `create_artifact` leaves the source
+unlinked. After enrollment, re-read the source and follow `fields.governed_by`
+to the governed record.
 
 ## Edit a field
 
@@ -56,8 +78,9 @@ gate, see [Configure a gate](./signoffs.md#configure-a-gate).
 | `sourceType: STORE` | Use the field ID as the key. Preserve computed fields. |
 | `listConfig` present, even if empty | An array, including for a single selection. |
 | `REFERENCE` | An artifact ID from one of the field's `allowedBlueprints`. |
+| `TEXT`, `NUMBER`, `BOOLEAN`, or `JSON` | A string, number, boolean, or JSON value respectively. Check the field’s constraints and existing values. |
 | `CATEGORY` or `DATE` | An exact category value, or an ISO 8601 datetime with timezone, respectively. |
-| Uploaded file or time series | The ID returned when creating the [supporting object](./supporting-objects.md). |
+| Uploaded file or time series | The ID returned when creating the [uploaded file](./uploaded-files.md) or [time series](./time-series.md). |
 
 ## Create or replace a record
 
@@ -68,4 +91,6 @@ Required fields apply across all views and steps. Retain the returned artifact I
 Use `update_artifact` only when you intend to replace the whole record and have
 a complete definition. If the read contains `__DATAIKU_REDACTED__`, use
 `update_artifact_fields` for field edits or renames. For a step transition or
-approval, follow [Workflow and signoffs](./signoffs.md).
+approval, follow [Workflow and signoffs](./signoffs.md). To archive a record,
+set `status.archived` in its complete definition, save, and read the flag back.
+To delete the record, use `delete_artifact` with its discovered ID.

@@ -10,7 +10,11 @@ reviews that step on a blueprint version. A **signoff** records the review on on
 artifact. For example, at a model release review, IT and risk reviewers can
 submit feedback to inform the final approver’s decision. Deployer can use that
 decision when evaluating the target infrastructure’s governance policy.
-[Workflow and signoffs](https://doc.dataiku.com/dss/latest/governance/types-govern-items.html)
+[Design sign-offs in Govern](https://doc.dataiku.com/dss/latest/governance/blueprint-designer/blueprint-version-design.html#design-sign-offs)
+
+To change **IT & Operations reviewers** on one project’s Overview page, edit
+[the project’s reviewer field](./artifacts.md#edit-a-field). To change how a
+blueprint version selects reviewers for a workflow step, [configure its gate](#configure-a-gate).
 
 ## Advance a step
 
@@ -18,19 +22,37 @@ Read `get_artifact` for the current state and visibility of each step in
 `workflow.steps`. The blueprint version's `workflowDefinition.stepDefinitions`
 gives their order. On Govern 13.5+, the legacy `status.stepId` can point to an inactive step.
 
-Use `set_artifact_step_status` with the artifact ID, step ID, and target state.
-Inspect the returned step and signoffs. Moving a configured step to `ONGOING`
-can create its signoff. If the gate was configured after the step started, use
-`create_signoff` for the missing review on that ongoing step.
+Before finishing or skipping a step with a mandatory signoff, check that
+`get_signoff` returns `APPROVED`. Call `set_artifact_step_status` with the artifact
+ID, step ID, and target state. Compare the returned `step.status` with the
+requested state before continuing. If they differ, inspect the earlier workflow
+steps. An earlier ongoing step can keep a later step at `NOT_STARTED`.
+
+A signoff can already exist while the step is `NOT_STARTED`. Inspect
+`list_signoffs` before and after the transition, then read the step’s signoff
+with `get_signoff`. An `ONGOING` step can still have a `NOT_STARTED` signoff. If the gate was configured after the step started, use
+`create_signoff` for the missing review on that ongoing step. If the API shows a step but the
+artifact has no Workflow tab, check the [blueprint page layout](./blueprints.md#show-a-missing-system-tab).
 
 ## Conduct a review
 
-Read `get_signoff` for the review status and recorded responses. Before submitting
-a requested decision, check the acting identity with `get_auth_info` and its
-eligibility against the reviewers or approvers in `get_signoff_details`. Govern
-records a global key acting as itself under the key's identity. If a named
-reviewer must sign personally, have them sign in Govern under their own login.
+Read `get_signoff` for the review status and recorded responses. When Headless uses a global
+API key, `get_auth_info.authIdentifier` identifies the caller as `api:<key-id>`.
+Even when **Impersonate Dataiku Govern user** is set, sign-off eligibility and
+attribution use the key’s identity. Assigning a reviewer role to the login in
+`userForImpersonation` alone does not qualify the key. For a personal decision in this workflow, have the reviewer
+sign in to Govern under their own login.
 [Govern public API keys](https://doc.dataiku.com/dss/latest/governance/publicapi/keys.html)
+
+Before submitting feedback, find the intended group in
+`get_signoff_details.feedbackGroups` and check its `usersRelations` for the
+key’s public ID. For final approval, check `approvalUsersRelations` instead.
+Each relation’s `grantedBy` shows how the identity qualifies.
+
+If the key is missing from the feedback group, read its `users` in
+`get_signoff.configuration.feedbackUsersGroups`. For a role entry, follow the
+`roleId` to the [assignment rules](./roles-and-permissions.md). After an
+assignment change, read `get_signoff_details` again before submitting feedback.
 
 | Intent | Operation and input |
 | --- | --- |
@@ -45,6 +67,9 @@ To notify reviewers, supply authorized recipients in `users_to_notify`. Use
 `{userLogin, groupId}` for feedback and `{userLogin}` for approval. Omitted or
 empty lists send none. Record approval with `add_signoff_approval`. Changing
 the collection status alone does not record a decision.
+
+For an existing feedback response, use its `id` as `feedback_id`; `groupId` identifies
+the review group. An approval is addressed by artifact and step.
 
 Resetting an in-progress review requires `ABANDONED` before `NOT_STARTED`.
 Use `reload_conf_for_reset` only when the reset should also reload the blueprint
@@ -62,13 +87,21 @@ the requested edit if one exists. Otherwise, stop and tell the user that
 Headless can’t safely make this change from the redacted definition. Keep the
 marker intact.
 
+For a step without a gate, describe `govern.create_signoff_configuration` for
+a gate example with one feedback group and a final approver. Choose recipients
+from Govern’s directory or roles. The feedback group ID is local to the gate;
+its `users` entries identify the actual reviewers. Use `mandatory` to require
+approval before advancing. `description` and `recurrenceConfiguration` describe
+the gate and its reset schedule. [Sign-off configuration reference](https://doc.dataiku.com/dss/api/15/govern/#admin-blueprint-designer-sign-off-configuration-post)
+
 Each entry in `feedbackUsersGroups` has an ID, a nonempty title, and users. The ID identifies
 the feedback group when recording or delegating feedback. The `approvers` list is
 flat. Both accept `usersContainer` entries. Use lowercase `user` with `login`,
 `group` with `groupName`, or `role` with `roleId`. To designate an
 automation key directly, add the following entry to the selected feedback group’s
 `users` list, or to `approvers` if the key should make the final decision.
-Use the key’s **public ID**. Its secret is only for authentication.
+For `globalAPIKeyId`, use the public ID after the `api:` prefix in
+`authIdentifier`. Keep the authentication secret out of the configuration.
 
 ```json
 {"usersContainer": {"type": "global-api-key", "globalAPIKeyId": "<key-id>"}}
