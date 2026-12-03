@@ -12,20 +12,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Govern public SDK adapters, integrated with the shared operation registry.
-
-Adapted from PR #174; all actions are exposed through shared discovery and read/write dispatch.
-"""
+"""Govern SDK handlers for artifacts, blueprints, signoffs and administration."""
 
 from __future__ import annotations
 
 import hashlib
 import os
 import tempfile
-from collections.abc import Callable
-from dataclasses import dataclass
-from typing import Any
+from typing import Annotated, Any, Literal
 
+from dataikuapi import GovernClient
 from dataikuapi.govern.artifact_search import (
     GovernArtifactFilterArchivedStatus,
     GovernArtifactFilterArtifacts,
@@ -39,138 +35,154 @@ from dataikuapi.govern.artifact_search import (
     GovernArtifactSearchSortWorkflow,
 )
 from dataikuapi.utils import DataikuException
-from requests import JSONDecodeError, RequestException
-from pydantic import BaseModel
+from requests.exceptions import InvalidHeader, JSONDecodeError, RequestException
+from pydantic import (
+    AfterValidator,
+    ConfigDict,
+    Field,
+    PositiveInt,
+    model_validator,
+)
 
 from ...auth import get_govern_client
 from ...executors import run_blocking
-from ...tools.utils.errors import dataiku_message
+from ..models import OperationArguments
 from dataiku_mcp.utils.redaction import redact_sensitive_data
-from dataiku_mcp.utils.validation import require_non_empty_string
-
-DOMAINS = (
-    "artifacts",
-    "signoffs",
-    "blueprints",
-    "roles",
-    "custom_pages",
-    "time_series",
-    "files",
-    "users",
-    "instance",
-)
+from dataiku_mcp.utils.validation import require_non_empty_string, require_path_segment
 
 _CHUNK_SIZE = 1024 * 1024
-# Govern messages are shown to the agent; the cap bounds hook tracebacks and HTML error pages.
-ERROR_MESSAGE_MAX_CHARS = 1000
 
 
-@dataclass(frozen=True)
-class GovernParam:
-    name: str
-    kind: str  # string, boolean, integer, object, list, any
-    description: str
-    required: bool = False
-    path: bool = False  # the SDK puts the value into the URL path
+class GovernNodeMismatch(ValueError):
+    """The selected URL did not identify itself as a Govern node."""
 
 
-@dataclass(frozen=True)
-class GovernOperation:
-    domain: str
-    kind: str  # read, write, delete
-    description: str
-    sdk: str
-    params: tuple[GovernParam, ...]
-    run: Callable[[Any, dict[str, Any]], Any]
+def verified_govern_info(client: GovernClient) -> dict:
+    info = client.get_instance_info().raw
+    if info.get("nodeType") != "GOVERN":
+        raise GovernNodeMismatch("The selected URL did not report a GOVERN node.")
+    return info
 
 
-GOVERN_OPERATIONS: dict[str, GovernOperation] = {}
+# Fixed messages from Govern's SignoffsService. Match the complete message so
+# additional diagnostics or submitted values never reach the agent.
+_GOVERN_SIGNOFF_REFUSALS = {
+    "The sign-off must be waiting for feedback",
+    "The sign-off must be waiting for feedback to edit a feedback",
+    "The sign-off must be waiting for feedback to delete a feedback",
+    "The sign-off must be waiting for an approval to approve it",
+    "The sign-off must be already approved or rejected or abandoned to delete the approval",
+    "The sign-off must have an approval to delete it",
+}
 
 
-def _register(
-    operation_id: str,
-    *,
-    domain: str,
-    kind: str,
-    description: str,
-    sdk: str,
-    params: tuple[GovernParam, ...] = (),
-):
-    def decorator(func):
-        GOVERN_OPERATIONS[operation_id] = GovernOperation(
-            domain, kind, description, sdk, tuple(params), func
-        )
-        return func
-
-    return decorator
-
-
-def _p(
-    name: str, kind: str, description: str, required: bool = False, path: bool = False
-) -> GovernParam:
-    return GovernParam(name, kind, description, required, path)
-
-
-ARTIFACT_ID = _p(
-    "artifact_id", "string", "Artifact ID, for example ar.42.", True, path=True
-)
-STEP_ID = _p(
-    "step_id", "string", "Workflow step ID that carries the signoff.", True, path=True
-)
-BLUEPRINT_ID = _p(
-    "blueprint_id",
-    "string",
-    "Blueprint ID, for example bp.system.govern_project.",
-    True,
-    path=True,
-)
-VERSION_ID = _p(
-    "version_id",
-    "string",
-    "Blueprint version ID, for example bv.system.default.",
-    True,
-    path=True,
-)
-ROLE_ID = _p("role_id", "string", "Role ID, for example ro.reviewer.", True, path=True)
-CUSTOM_PAGE_ID = _p(
-    "custom_page_id", "string", "Custom page ID, for example cp.1.", True, path=True
-)
-TIME_SERIES_ID = _p(
-    "time_series_id", "string", "Time series ID, for example ts.7.", True, path=True
-)
-UPLOADED_FILE_ID = _p(
-    "uploaded_file_id", "string", "Uploaded file ID, for example uf.3.", True, path=True
-)
-LOGIN = _p("login", "string", "User login.", True, path=True)
-GROUP_NAME = _p("name", "string", "Group name.", True, path=True)
-NEW_IDENTIFIER = _p(
-    "new_identifier",
-    "string",
-    "Bare identifier for the new object; the server adds the type prefix.",
-    True,
-    path=True,
-)
-USERS_CONTAINER = _p(
-    "users_container",
-    "object",
-    "Delegate: {type: user, login}. Delegation accepts a single user only.",
-    True,
-)
-COMMENT = _p("comment", "string", "Optional comment recorded with the decision.")
+def govern_error_text(exc: Exception) -> str:
+    """Return fixed diagnostics; SDK and requests messages can contain secrets."""
+    if isinstance(exc, DataikuException):
+        error_type, _, message = str(exc).partition(": ")
+        if error_type == "com.dataiku.dip.server.controllers.NotFoundException":
+            return "Govern could not find the requested object. Check the object ID."
+        if (
+            error_type
+            == "com.dataiku.gh.core.services.validation.errors.ValidationException"
+        ):
+            if message in _GOVERN_SIGNOFF_REFUSALS:
+                return message
+            # These server messages end with an object ID. Keep only the reason.
+            if message.startswith("A sign-off already exists for id "):
+                return "A sign-off already exists. Read the existing sign-off for this step."
+            if message.startswith(
+                "This blueprint version has existing artifacts attached to it: "
+            ):
+                return "This blueprint version has attached artifacts. Saving it requires a decision about migrating them."
+    if isinstance(exc, GovernNodeMismatch):
+        return "The selected URL did not report a GOVERN node."
+    if isinstance(exc, JSONDecodeError):
+        return "Govern returned an empty or non-JSON response. The object may not exist; check the instance URL."
+    if isinstance(exc, InvalidHeader):
+        return "InvalidHeader: check the configured Govern credential format."
+    if isinstance(exc, RequestException):
+        return "Govern connection failed. Check the URL, credentials and network."
+    return "Govern could not complete the request. Check the object, permissions and workflow state."
 
 
-def _users_container(value: Any) -> dict[str, Any]:
-    """Validate a raw users-container dict; the SDK sends it as the request body."""
-    if (
-        not isinstance(value, dict)
-        or value.get("type") != "user"
-        or not value.get("login")
-    ):
-        raise ValueError(
-            "users_container must be {type: 'user', login: <login>}; delegation "
-            "accepts a single user only"
-        )
-    return value
+async def _execute(operation, *, write=False):
+    def _run():
+        try:
+            client = get_govern_client()
+            if write:
+                verified_govern_info(client)
+        except Exception as err:
+            raise RuntimeError(govern_error_text(err)) from None
+        try:
+            return redact_sensitive_data(operation(client))
+        except (DataikuException, RequestException, UnicodeError) as err:
+            text = f"Govern request failed: {govern_error_text(err)}"
+            if write:
+                text += " Re-read the affected object before retrying; the write may have reached Govern."
+            raise RuntimeError(text) from None
+
+    return await run_blocking(_run)
+
+
+NonEmpty = Annotated[str, Field(min_length=1)]
+PathSegment = Annotated[
+    str,
+    Field(
+        min_length=1,
+        pattern=r"^[^/\\%\x00-\x1f\x7f]+$",
+        description="One identifier segment; dot segments, slashes, backslashes and percent escapes are rejected.",
+    ),
+    AfterValidator(lambda value: require_path_segment(value, "identifier")),
+]
+
+
+class UserContainer(OperationArguments):
+    type: Literal["user"]
+    login: PathSegment
+
+
+ArtifactId = Annotated[
+    PathSegment, Field(description="Artifact ID, for example ar.42.")
+]
+StepId = Annotated[
+    PathSegment, Field(description="Workflow step ID that carries the signoff.")
+]
+BlueprintId = Annotated[
+    PathSegment,
+    Field(description="Blueprint ID, for example bp.system.govern_project."),
+]
+VersionId = Annotated[
+    PathSegment,
+    Field(description="Blueprint version ID, for example bv.system.default."),
+]
+RoleId = Annotated[PathSegment, Field(description="Role ID, for example ro.reviewer.")]
+CustomPageId = Annotated[
+    PathSegment, Field(description="Custom page ID, for example cp.1.")
+]
+TimeSeriesId = Annotated[
+    PathSegment, Field(description="Time series ID, for example ts.7.")
+]
+UploadedFileId = Annotated[
+    PathSegment, Field(description="Uploaded file ID, for example uf.3.")
+]
+Login = Annotated[PathSegment, Field(description="User login.")]
+GroupName = Annotated[PathSegment, Field(description="Group name.")]
+NewIdentifier = Annotated[
+    PathSegment,
+    Field(
+        description="Bare identifier for the new object; the server adds the type prefix."
+    ),
+]
+DelegateUser = Annotated[
+    UserContainer,
+    Field(
+        description="Delegate: {type: user, login}. Delegation accepts a single user only."
+    ),
+]
+Comment = Annotated[
+    str | None, Field(description="Optional comment recorded with the decision.")
+]
 
 
 def _replace_raw(definition, new_raw: dict[str, Any]):
@@ -200,16 +212,16 @@ def _version_state(version) -> dict[str, Any]:
     }
 
 
-def _signoff(client, params: dict[str, Any]):
-    return client.get_artifact(params["artifact_id"]).get_signoff(params["step_id"])
+def _signoff(client, artifact_id, step_id):
+    return client.get_artifact(artifact_id).get_signoff(step_id)
 
 
-def _admin_blueprint(client, params: dict[str, Any]):
-    return client.get_blueprint_designer().get_blueprint(params["blueprint_id"])
+def _admin_blueprint(client, blueprint_id):
+    return client.get_blueprint_designer().get_blueprint(blueprint_id)
 
 
-def _admin_version(client, params: dict[str, Any]):
-    return _admin_blueprint(client, params).get_version(params["version_id"])
+def _admin_version(client, blueprint_id, version_id):
+    return _admin_blueprint(client, blueprint_id).get_version(version_id)
 
 
 def _roles(client):
@@ -225,7 +237,6 @@ def _pages(client):
 # ---------------------------------------------------------------------------
 
 
-_SEARCH_ID_FILTERS = ("blueprint_ids", "blueprint_version_ids", "artifact_ids")
 _FIELD_FILTER_KEYS = {
     "condition_type",
     "condition",
@@ -247,237 +258,315 @@ def _require_known_keys(value: Any, allowed: set[str], label: str) -> None:
         )
 
 
-@_register(
-    "search_artifacts",
-    domain="artifacts",
-    kind="read",
-    description="Search artifacts with optional blueprint, version, artifact, field and archived filters. Each hit holds id, name, blueprintVersionId and status; get_artifact returns fields and workflow.",
-    sdk="GovernClient.new_artifact_search_request",
-    params=(
-        _p("blueprint_ids", "list", "Blueprint IDs to keep."),
-        _p(
-            "blueprint_version_ids",
-            "list",
-            "Blueprint version IDs to keep, each {blueprintId, versionId}.",
+async def search_artifacts(
+    *,
+    blueprint_ids: Annotated[
+        list[Any] | None, Field(description="Blueprint IDs to keep.")
+    ] = None,
+    blueprint_version_ids: Annotated[
+        list[Any] | None,
+        Field(
+            description="Blueprint version IDs to keep, each {blueprintId, versionId}."
         ),
-        _p("artifact_ids", "list", "Artifact IDs to keep."),
-        _p(
-            "field_filters",
-            "list",
-            "Field conditions, each {condition_type: EQUALS|CONTAINS|START_WITH|END_WITH, condition, field_id, negate, case_sensitive}; no field_id filters on the name.",
+    ] = None,
+    artifact_ids: Annotated[
+        list[Any] | None, Field(description="Artifact IDs to keep.")
+    ] = None,
+    field_filters: Annotated[
+        list[Any] | None,
+        Field(
+            description="Field conditions, each {condition_type: EQUALS|CONTAINS|START_WITH|END_WITH, condition, field_id, negate, case_sensitive}; no field_id filters on the name."
         ),
-        _p("archived", "boolean", "true includes archived artifacts."),
-        _p(
-            "sort",
-            "object",
-            "Sort: {type: name|workflow|field, direction: ASC|DESC, fields: [{blueprint_id, field_id}]}.",
+    ] = None,
+    archived: Annotated[
+        bool | None, Field(description="true includes archived artifacts.")
+    ] = None,
+    sort: Annotated[
+        dict[str, Any] | None,
+        Field(
+            description="Sort: {type: name|workflow|field, direction: ASC|DESC, fields: [{blueprint_id, field_id}]}."
         ),
-        _p("page_size", "integer", "Batch size per request (default 20)."),
-        _p("max_results", "integer", "Maximum hits to return (default 100)."),
-    ),
-)
-def _search_artifacts(client, p):
-    # An empty ID list matches nothing; dropping the filter would match everything.
-    if any(p.get(key) == [] for key in _SEARCH_ID_FILTERS):
-        return {"count": 0, "has_more": False, "hits": []}
-    filters = []
-    if p.get("blueprint_ids"):
-        filters.append(GovernArtifactFilterBlueprints(list(p["blueprint_ids"])))
-    if p.get("blueprint_version_ids"):
-        filters.append(
-            GovernArtifactFilterBlueprintVersions(list(p["blueprint_version_ids"]))
-        )
-    if p.get("artifact_ids"):
-        filters.append(GovernArtifactFilterArtifacts(list(p["artifact_ids"])))
-    for field_filter in p.get("field_filters") or []:
-        if not isinstance(field_filter, dict) or not field_filter.get("condition_type"):
-            raise ValueError("Each field_filters entry needs a condition_type")
-        _require_known_keys(field_filter, _FIELD_FILTER_KEYS, "field_filters entry")
-        filters.append(
-            GovernArtifactFilterFieldValue(
-                field_filter["condition_type"],
-                condition=field_filter.get("condition"),
-                field_id=field_filter.get("field_id"),
-                negate_condition=field_filter.get("negate"),
-                case_sensitive=field_filter.get("case_sensitive"),
+    ] = None,
+    include_workflow: Annotated[
+        bool | None,
+        Field(
+            description="Include step states, signoff statuses and the linked Dataiku URL when available."
+        ),
+    ] = None,
+    page_size: Annotated[
+        PositiveInt | None, Field(description="Batch size per request (default 20).")
+    ] = None,
+    max_results: Annotated[
+        PositiveInt | None, Field(description="Maximum hits to return (default 100).")
+    ] = None,
+):
+    """Search artifacts with optional blueprint, version, artifact, field and archived filters. Each hit holds id, name, blueprintVersionId and status; get_artifact returns fields and workflow."""
+
+    def _run(client):
+        # An empty ID list matches nothing; dropping the filter would match everything.
+        if any(
+            ids == [] for ids in (blueprint_ids, blueprint_version_ids, artifact_ids)
+        ):
+            return {"count": 0, "has_more": False, "hits": []}
+        filters = []
+        if blueprint_ids:
+            filters.append(GovernArtifactFilterBlueprints(list(blueprint_ids)))
+        if blueprint_version_ids:
+            filters.append(
+                GovernArtifactFilterBlueprintVersions(list(blueprint_version_ids))
+            )
+        if artifact_ids:
+            filters.append(GovernArtifactFilterArtifacts(list(artifact_ids)))
+        for field_filter in field_filters or []:
+            if not isinstance(field_filter, dict) or not field_filter.get(
+                "condition_type"
+            ):
+                raise ValueError("Each field_filters entry needs a condition_type")
+            _require_known_keys(field_filter, _FIELD_FILTER_KEYS, "field_filters entry")
+            filters.append(
+                GovernArtifactFilterFieldValue(
+                    field_filter["condition_type"],
+                    condition=field_filter.get("condition"),
+                    field_id=field_filter.get("field_id"),
+                    negate_condition=field_filter.get("negate"),
+                    case_sensitive=field_filter.get("case_sensitive"),
+                )
+            )
+        if archived is not None:
+            filters.append(GovernArtifactFilterArchivedStatus(bool(archived)))
+
+        sdk_sort = None
+        if sort:
+            _require_known_keys(sort, _SORT_KEYS, "sort")
+            sort_type = sort.get("type", "name")
+            direction = sort.get("direction", "ASC")
+            if sort_type == "name":
+                sdk_sort = GovernArtifactSearchSortName(direction)
+            elif sort_type == "workflow":
+                sdk_sort = GovernArtifactSearchSortWorkflow(direction)
+            elif sort_type == "field":
+                for field in sort.get("fields") or []:
+                    _require_known_keys(field, _SORT_FIELD_KEYS, "sort.fields entry")
+                # The SDK puts these into the request body as given, so build them.
+                fields = [
+                    GovernArtifactSearchSortFieldDefinition(
+                        field["blueprint_id"], field["field_id"]
+                    ).build()
+                    for field in sort.get("fields") or []
+                ]
+                if not fields:
+                    raise ValueError("sort.fields is required when sort.type is field")
+                sdk_sort = GovernArtifactSearchSortField(
+                    fields=fields, direction=direction
+                )
+            else:
+                raise ValueError("sort.type must be name, workflow or field")
+
+        batch_size = int(page_size) if page_size is not None else 20
+        limit = int(max_results) if max_results is not None else 100
+        if batch_size <= 0 or limit <= 0:
+            raise ValueError("page_size and max_results must be positive")
+
+        request = client.new_artifact_search_request(
+            GovernArtifactSearchQuery(
+                artifact_filters=filters, artifact_search_sort=sdk_sort
             )
         )
-    if p.get("archived") is not None:
-        filters.append(GovernArtifactFilterArchivedStatus(bool(p["archived"])))
-
-    sort = None
-    sort_spec = p.get("sort")
-    if sort_spec:
-        _require_known_keys(sort_spec, _SORT_KEYS, "sort")
-        sort_type = sort_spec.get("type", "name")
-        direction = sort_spec.get("direction", "ASC")
-        if sort_type == "name":
-            sort = GovernArtifactSearchSortName(direction)
-        elif sort_type == "workflow":
-            sort = GovernArtifactSearchSortWorkflow(direction)
-        elif sort_type == "field":
-            for field in sort_spec.get("fields") or []:
-                _require_known_keys(field, _SORT_FIELD_KEYS, "sort.fields entry")
-            # The SDK puts these into the request body as given, so build them.
-            fields = [
-                GovernArtifactSearchSortFieldDefinition(
-                    field["blueprint_id"], field["field_id"]
-                ).build()
-                for field in sort_spec.get("fields") or []
-            ]
-            if not fields:
-                raise ValueError("sort.fields is required when sort.type is field")
-            sort = GovernArtifactSearchSortField(fields=fields, direction=direction)
-        else:
-            raise ValueError("sort.type must be name, workflow or field")
-
-    page_size = int(p["page_size"]) if p.get("page_size") is not None else 20
-    max_results = int(p["max_results"]) if p.get("max_results") is not None else 100
-    if page_size <= 0 or max_results <= 0:
-        raise ValueError("page_size and max_results must be positive")
-
-    request = client.new_artifact_search_request(
-        GovernArtifactSearchQuery(artifact_filters=filters, artifact_search_sort=sort)
-    )
-    hits: list[dict[str, Any]] = []
-    has_more = False
-    while True:
-        batch = request.fetch_next_batch(page_size=page_size).get_response_hits()
-        if not batch:
-            break
-        for hit in batch:
-            if len(hits) >= max_results:
-                has_more = True
+        hits: list[dict[str, Any]] = []
+        has_more = False
+        while True:
+            batch = request.fetch_next_batch(page_size=batch_size).get_response_hits()
+            if not batch:
                 break
-            # A raw hit embeds the whole blueprint version (about 20 KB).
-            artifact = hit.get_raw().get("artifact", {})
-            hits.append(
-                {
+            for hit in batch:
+                if len(hits) >= limit:
+                    has_more = True
+                    break
+                # A raw hit embeds the whole blueprint version (about 20 KB).
+                raw = hit.get_raw()
+                artifact = raw.get("artifact", {})
+                summary = {
                     key: artifact[key]
                     for key in ("id", "name", "blueprintVersionId", "status")
                     if key in artifact
                 }
-            )
-        if has_more or len(batch) < page_size:
-            break
-    return {"count": len(hits), "has_more": has_more, "hits": hits}
+                if include_workflow:
+                    steps = (artifact.get("workflow") or {}).get("steps") or {}
+                    summary["steps"] = {
+                        key: step.get("status") for key, step in steps.items()
+                    }
+                    summary["signoffs"] = [
+                        {
+                            "step_id": signoff["signoffId"]["stepId"],
+                            "status": signoff["status"],
+                        }
+                        for signoff in raw.get("signoffs") or []
+                    ]
+                    link = (raw.get("uiArtifactDetails") or {}).get("dataikuLink")
+                    if link:
+                        summary["dataiku_link"] = link
+                hits.append(summary)
+            if has_more or len(batch) < batch_size:
+                break
+        return {"count": len(hits), "has_more": has_more, "hits": hits}
+
+    return await _execute(_run)
 
 
-@_register(
-    "get_artifact",
-    domain="artifacts",
-    kind="read",
-    description="Get an artifact definition: name, fields, workflow state and blueprint version.",
-    sdk="GovernArtifact.get_definition",
-    params=(ARTIFACT_ID,),
-)
-def _get_artifact(client, p):
-    return client.get_artifact(p["artifact_id"]).get_definition().get_raw()
+async def get_artifact(*, artifact_id: ArtifactId):
+    """Get an artifact definition: name, fields, workflow state and blueprint version."""
+    return await _execute(
+        lambda client: client.get_artifact(artifact_id).get_definition().get_raw()
+    )
 
 
-@_register(
-    "create_artifact",
-    domain="artifacts",
-    kind="write",
-    description="Create an artifact on an ACTIVE blueprint version.",
-    sdk="GovernClient.create_artifact",
-    params=(
-        _p(
-            "blueprint_id",
-            "string",
-            "Blueprint ID. Required unless definition is given.",
-        ),
-        _p(
-            "version_id",
-            "string",
-            "ACTIVE blueprint version ID. Required unless definition is given.",
-        ),
-        _p("name", "string", "Artifact name. Required unless definition is given."),
-        _p(
-            "fields",
-            "object",
-            "Field values keyed by field ID; list fields take arrays.",
-        ),
-        _p(
-            "definition",
-            "object",
-            "Complete artifact payload; overrides the other params.",
-        ),
-    ),
-)
-def _create_artifact(client, p):
-    definition = p.get("definition")
-    if definition is None:
-        for key in ("blueprint_id", "version_id", "name"):
-            if not p.get(key):
-                raise ValueError(f"'{key}' is required when 'definition' is not given")
-        definition = {
-            "blueprintVersionId": {
-                "blueprintId": p["blueprint_id"],
-                "versionId": p["version_id"],
-            },
-            "name": p["name"],
-            "fields": p.get("fields") or {},
+class CreateArtifactArguments(OperationArguments):
+    """Supply a complete definition or identify the blueprint version and name."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "anyOf": [
+                {
+                    "required": ["definition"],
+                    "properties": {"definition": {"type": "object"}},
+                },
+                {
+                    "required": ["blueprint_id", "version_id", "name"],
+                    "properties": {
+                        key: {"type": "string", "minLength": 1}
+                        for key in ("blueprint_id", "version_id", "name")
+                    },
+                },
+            ]
         }
-    return client.create_artifact(definition).get_definition().get_raw()
+    )
+    blueprint_id: NonEmpty | None = None
+    version_id: NonEmpty | None = None
+    name: NonEmpty | None = None
+    fields: dict[str, Any] | None = None
+    definition: dict[str, Any] | None = Field(
+        default=None,
+        description="Complete definition; takes precedence over individual fields.",
+    )
+
+    @model_validator(mode="after")
+    def require_artifact_source(self):
+        if self.definition is None and not (
+            self.blueprint_id and self.version_id and self.name
+        ):
+            raise ValueError("Provide definition or blueprint_id, version_id and name")
+        return self
 
 
-@_register(
-    "update_artifact",
-    domain="artifacts",
-    kind="write",
-    description="Replace the complete artifact definition; read it first and send everything back.",
-    sdk="GovernArtifactDefinition.save",
-    params=(
-        ARTIFACT_ID,
-        _p(
-            "definition",
-            "object",
-            "Complete artifact definition from get_artifact.",
-            True,
+async def create_artifact(
+    *,
+    blueprint_id: NonEmpty | None = None,
+    version_id: NonEmpty | None = None,
+    name: NonEmpty | None = None,
+    fields: dict[str, Any] | None = None,
+    definition: dict[str, Any] | None = None,
+):
+    """Create an artifact on an ACTIVE blueprint version."""
+
+    def _run(client):
+        stored_definition = definition
+        if stored_definition is None:
+            stored_definition = {
+                "blueprintVersionId": {
+                    "blueprintId": blueprint_id,
+                    "versionId": version_id,
+                },
+                "name": name,
+                "fields": fields or {},
+            }
+        return client.create_artifact(stored_definition).get_definition().get_raw()
+
+    return await _execute(_run, write=True)
+
+
+async def update_artifact(
+    *,
+    artifact_id: ArtifactId,
+    definition: Annotated[
+        dict[str, Any],
+        Field(
+            description="Complete artifact definition with all values required for replacement."
         ),
-    ),
-)
-def _update_artifact(client, p):
-    artifact = client.get_artifact(p["artifact_id"])
-    _replace_raw(artifact.get_definition(), p["definition"]).save()
-    return artifact.get_definition().get_raw()
+    ],
+):
+    """Replace an artifact using a complete, unredacted definition. Use update_artifact_fields for field edits and renames."""
+
+    def _run(client):
+        artifact = client.get_artifact(artifact_id)
+        _replace_raw(artifact.get_definition(), definition).save()
+        return artifact.get_definition().get_raw()
+
+    return await _execute(_run, write=True)
 
 
-@_register(
-    "update_artifact_fields",
-    domain="artifacts",
-    kind="write",
-    description="Merge field values (and optionally the name) into an artifact, preserving the rest.",
-    sdk="GovernArtifactDefinition.save",
-    params=(
-        ARTIFACT_ID,
-        _p("fields", "object", "Field values to set, keyed by field ID.", True),
-        _p("name", "string", "New artifact name."),
-    ),
-)
-def _update_artifact_fields(client, p):
-    artifact = client.get_artifact(p["artifact_id"])
-    definition = artifact.get_definition()
-    raw = definition.get_raw()
-    raw.setdefault("fields", {}).update(p["fields"])
-    if p.get("name"):
-        raw["name"] = p["name"]
-    definition.save()
-    return artifact.get_definition().get_raw()
+async def update_artifact_fields(
+    *,
+    artifact_id: ArtifactId,
+    fields: Annotated[
+        dict[str, Any], Field(description="Field values to set, keyed by field ID.")
+    ],
+    name: Annotated[str | None, Field(description="New artifact name.")] = None,
+):
+    """Merge field values (and optionally the name) into an artifact, preserving the rest."""
+
+    def _run(client):
+        artifact = client.get_artifact(artifact_id)
+        definition = artifact.get_definition()
+        raw = definition.get_raw()
+        raw.setdefault("fields", {}).update(fields)
+        if name:
+            raw["name"] = name
+        definition.save()
+        return artifact.get_definition().get_raw()
+
+    return await _execute(_run, write=True)
 
 
-@_register(
-    "delete_artifact",
-    domain="artifacts",
-    kind="delete",
-    description="Delete an artifact.",
-    sdk="GovernArtifact.delete",
-    params=(ARTIFACT_ID,),
-)
-def _delete_artifact(client, p):
-    client.get_artifact(p["artifact_id"]).delete()
-    return {"deleted": p["artifact_id"]}
+async def set_artifact_step_status(
+    *,
+    artifact_id: ArtifactId,
+    step_id: StepId,
+    status: Annotated[
+        Literal["NOT_STARTED", "ONGOING", "FINISHED", "SKIPPED"],
+        Field(description="Target step state."),
+    ],
+):
+    """Change the status of one existing workflow step and inspect its signoff."""
+
+    def _run(client):
+        artifact = client.get_artifact(artifact_id)
+        definition = artifact.get_definition()
+        steps = definition.get_raw().get("workflow", {}).get("steps", {})
+        if step_id not in steps:
+            raise ValueError("The workflow step does not exist on this artifact.")
+        steps[step_id]["status"] = status
+        definition.save()
+        persisted = artifact.get_definition().get_raw()["workflow"]["steps"][step_id]
+        signoffs = [item.get_raw() for item in artifact.list_signoffs()]
+        return {
+            "step_id": step_id,
+            "step": persisted,
+            "signoffs": [
+                item for item in signoffs if item["signoffId"]["stepId"] == step_id
+            ],
+        }
+
+    return await _execute(_run, write=True)
+
+
+async def delete_artifact(*, artifact_id: ArtifactId):
+    """Delete an artifact."""
+
+    def _run(client):
+        client.get_artifact(artifact_id).delete()
+        return {"deleted": artifact_id}
+
+    return await _execute(_run, write=True)
 
 
 # ---------------------------------------------------------------------------
@@ -485,301 +574,302 @@ def _delete_artifact(client, p):
 # ---------------------------------------------------------------------------
 
 
-@_register(
-    "list_signoffs",
-    domain="signoffs",
-    kind="read",
-    description="List the signoffs of an artifact with their step and status.",
-    sdk="GovernArtifact.list_signoffs",
-    params=(ARTIFACT_ID,),
-)
-def _list_signoffs(client, p):
-    return [
-        item.get_raw() for item in client.get_artifact(p["artifact_id"]).list_signoffs()
-    ]
+async def list_signoffs(*, artifact_id: ArtifactId):
+    """List the signoffs of an artifact with their step and status."""
+
+    def _run(client):
+        return [
+            item.get_raw() for item in client.get_artifact(artifact_id).list_signoffs()
+        ]
+
+    return await _execute(_run)
 
 
-@_register(
-    "get_signoff",
-    domain="signoffs",
-    kind="read",
-    description="Get a signoff definition: status, feedback responses and approver response.",
-    sdk="GovernArtifactSignoff.get_definition",
-    params=(ARTIFACT_ID, STEP_ID),
-)
-def _get_signoff(client, p):
-    return _signoff(client, p).get_definition().get_raw()
-
-
-@_register(
-    "get_signoff_details",
-    domain="signoffs",
-    kind="read",
-    description="Get a signoff with reviewer and approver membership resolved to users.",
-    sdk="GovernArtifactSignoff.get_details",
-    params=(ARTIFACT_ID, STEP_ID),
-)
-def _get_signoff_details(client, p):
-    return _signoff(client, p).get_details().get_raw()
-
-
-@_register(
-    "create_signoff",
-    domain="signoffs",
-    kind="write",
-    description="Create the signoff of an ONGOING step whose blueprint version has a signoff configuration.",
-    sdk="GovernArtifact.create_signoff",
-    params=(ARTIFACT_ID, STEP_ID),
-)
-def _create_signoff(client, p):
-    artifact = client.get_artifact(p["artifact_id"])
-    return artifact.create_signoff(p["step_id"]).get_definition().get_raw()
-
-
-@_register(
-    "update_signoff_status",
-    domain="signoffs",
-    kind="write",
-    description="Move a signoff to NOT_STARTED, WAITING_FOR_FEEDBACK, WAITING_FOR_APPROVAL, APPROVED, REJECTED or ABANDONED.",
-    sdk="GovernArtifactSignoff.update_status",
-    params=(
-        ARTIFACT_ID,
-        STEP_ID,
-        _p("status", "string", "Target signoff status.", True),
-        _p(
-            "users_to_notify",
-            "list",
-            "Users to email, each {userLogin, groupId}; omitted or [] sends no notifications.",
-        ),
-        _p(
-            "reload_conf_for_reset",
-            "boolean",
-            "On NOT_STARTED, reload the configuration from the blueprint version and drop delegations.",
-        ),
-    ),
-)
-def _update_signoff_status(client, p):
-    signoff = _signoff(client, p)
-    signoff.update_status(
-        p["status"],
-        users_to_notify=p.get("users_to_notify") or [],
-        reload_conf_for_reset=bool(p.get("reload_conf_for_reset", False)),
+async def get_signoff(*, artifact_id: ArtifactId, step_id: StepId):
+    """Get a signoff definition: status, feedback responses and approver response."""
+    return await _execute(
+        lambda client: _signoff(client, artifact_id, step_id).get_definition().get_raw()
     )
-    return signoff.get_definition().get_raw()
 
 
-@_register(
-    "list_signoff_feedbacks",
-    domain="signoffs",
-    kind="read",
-    description="List the feedback responses recorded on a signoff.",
-    sdk="GovernArtifactSignoff.list_feedbacks",
-    params=(ARTIFACT_ID, STEP_ID),
-)
-def _list_signoff_feedbacks(client, p):
-    return [item.get_raw() for item in _signoff(client, p).list_feedbacks()]
-
-
-FEEDBACK_ID = _p("feedback_id", "string", "Feedback response ID.", True, path=True)
-FEEDBACK_STATUS = _p(
-    "status", "string", "Feedback status: APPROVED, MINOR_ISSUE or MAJOR_ISSUE.", True
-)
-APPROVAL_STATUS = _p(
-    "status", "string", "Approval status: APPROVED, REJECTED or ABANDONED.", True
-)
-
-
-@_register(
-    "get_signoff_feedback",
-    domain="signoffs",
-    kind="read",
-    description="Get one feedback response of a signoff.",
-    sdk="GovernArtifactSignoffFeedback.get_definition",
-    params=(ARTIFACT_ID, STEP_ID, FEEDBACK_ID),
-)
-def _get_signoff_feedback(client, p):
-    return _signoff(client, p).get_feedback(p["feedback_id"]).get_definition().get_raw()
-
-
-@_register(
-    "add_signoff_feedback",
-    domain="signoffs",
-    kind="write",
-    description="Record a feedback response as the authenticated user, in a feedback group.",
-    sdk="GovernArtifactSignoff.add_feedback",
-    params=(
-        ARTIFACT_ID,
-        STEP_ID,
-        _p(
-            "group_id",
-            "string",
-            "Feedback group ID from the signoff configuration.",
-            True,
-        ),
-        FEEDBACK_STATUS,
-        COMMENT,
-    ),
-)
-def _add_signoff_feedback(client, p):
-    feedback = _signoff(client, p).add_feedback(
-        p["group_id"], p["status"], comment=p.get("comment")
+async def get_signoff_details(*, artifact_id: ArtifactId, step_id: StepId):
+    """Get a signoff with reviewer and approver membership resolved to users."""
+    return await _execute(
+        lambda client: _signoff(client, artifact_id, step_id).get_details().get_raw()
     )
-    return feedback.get_definition().get_raw()
 
 
-@_register(
-    "update_signoff_feedback",
-    domain="signoffs",
-    kind="write",
-    description="Change the status or comment of an existing feedback response.",
-    sdk="GovernArtifactSignoffFeedbackDefinition.save",
-    params=(ARTIFACT_ID, STEP_ID, FEEDBACK_ID, FEEDBACK_STATUS, COMMENT),
-)
-def _update_signoff_feedback(client, p):
-    definition = _signoff(client, p).get_feedback(p["feedback_id"]).get_definition()
-    raw = definition.get_raw()
-    raw["status"] = p["status"]
-    if p.get("comment") is not None:
-        raw["comment"] = p["comment"]
-    definition.save()
-    return definition.get_raw()
+async def create_signoff(*, artifact_id: ArtifactId, step_id: StepId):
+    """Create the signoff of an ONGOING step whose blueprint version has a signoff configuration."""
+
+    def _run(client):
+        artifact = client.get_artifact(artifact_id)
+        return artifact.create_signoff(step_id).get_definition().get_raw()
+
+    return await _execute(_run, write=True)
 
 
-@_register(
-    "delete_signoff_feedback",
-    domain="signoffs",
-    kind="delete",
-    description="Delete a feedback response; the signoff must be WAITING_FOR_FEEDBACK.",
-    sdk="GovernArtifactSignoffFeedback.delete",
-    params=(ARTIFACT_ID, STEP_ID, FEEDBACK_ID),
-)
-def _delete_signoff_feedback(client, p):
-    _signoff(client, p).get_feedback(p["feedback_id"]).delete()
-    return {"deleted": p["feedback_id"]}
+async def update_signoff_status(
+    *,
+    artifact_id: ArtifactId,
+    step_id: StepId,
+    status: Annotated[
+        Literal[
+            "NOT_STARTED",
+            "WAITING_FOR_FEEDBACK",
+            "WAITING_FOR_APPROVAL",
+            "APPROVED",
+            "REJECTED",
+            "ABANDONED",
+        ],
+        Field(description="Target signoff status."),
+    ],
+    users_to_notify: Annotated[
+        list[Any] | None,
+        Field(
+            description="Users to email, each {userLogin, groupId}; omitted or [] sends no notifications."
+        ),
+    ] = None,
+    reload_conf_for_reset: Annotated[
+        bool | None,
+        Field(
+            description="On NOT_STARTED, reload the configuration from the blueprint version and drop delegations."
+        ),
+    ] = None,
+):
+    """Move a signoff to NOT_STARTED, WAITING_FOR_FEEDBACK, WAITING_FOR_APPROVAL, APPROVED, REJECTED or ABANDONED."""
+
+    def _run(client):
+        signoff = _signoff(client, artifact_id, step_id)
+        signoff.update_status(
+            status,
+            users_to_notify=users_to_notify or [],
+            reload_conf_for_reset=bool(reload_conf_for_reset),
+        )
+        return signoff.get_definition().get_raw()
+
+    return await _execute(_run, write=True)
 
 
-@_register(
-    "delegate_signoff_feedback",
-    domain="signoffs",
-    kind="write",
-    description="Add a delegated reviewer (one user) to a feedback group of a signoff.",
-    sdk="GovernArtifactSignoff.delegate_feedback",
-    params=(
-        ARTIFACT_ID,
-        STEP_ID,
-        _p("group_id", "string", "Feedback group ID.", True),
-        USERS_CONTAINER,
-    ),
-)
-def _delegate_signoff_feedback(client, p):
-    signoff = _signoff(client, p)
-    signoff.delegate_feedback(p["group_id"], _users_container(p["users_container"]))
-    return signoff.get_details().get_raw()
+async def list_signoff_feedbacks(*, artifact_id: ArtifactId, step_id: StepId):
+    """List the feedback responses recorded on a signoff."""
+    return await _execute(
+        lambda client: [
+            item.get_raw()
+            for item in _signoff(client, artifact_id, step_id).list_feedbacks()
+        ]
+    )
 
 
-@_register(
-    "get_signoff_approval",
-    domain="signoffs",
-    kind="read",
-    description="Get the approver response of a signoff.",
-    sdk="GovernArtifactSignoffApproval.get_definition",
-    params=(ARTIFACT_ID, STEP_ID),
-)
-def _get_signoff_approval(client, p):
-    return _signoff(client, p).get_approval().get_definition().get_raw()
+FeedbackId = Annotated[PathSegment, Field(description="Feedback response ID.")]
+FeedbackStatus = Annotated[
+    Literal["APPROVED", "MINOR_ISSUE", "MAJOR_ISSUE"],
+    Field(description="Feedback status: APPROVED, MINOR_ISSUE or MAJOR_ISSUE."),
+]
+ApprovalStatus = Annotated[
+    Literal["APPROVED", "REJECTED", "ABANDONED"],
+    Field(description="Approval status: APPROVED, REJECTED or ABANDONED."),
+]
 
 
-@_register(
-    "add_signoff_approval",
-    domain="signoffs",
-    kind="write",
-    description="Record the final approval decision as the authenticated user.",
-    sdk="GovernArtifactSignoff.add_approval",
-    params=(ARTIFACT_ID, STEP_ID, APPROVAL_STATUS, COMMENT),
-)
-def _add_signoff_approval(client, p):
-    signoff = _signoff(client, p)
-    signoff.add_approval(p["status"], comment=p.get("comment"))
-    return signoff.get_approval().get_definition().get_raw()
+async def get_signoff_feedback(
+    *, artifact_id: ArtifactId, step_id: StepId, feedback_id: FeedbackId
+):
+    """Get one feedback response of a signoff."""
+    return await _execute(
+        lambda client: (
+            _signoff(client, artifact_id, step_id)
+            .get_feedback(feedback_id)
+            .get_definition()
+            .get_raw()
+        )
+    )
 
 
-@_register(
-    "update_signoff_approval",
-    domain="signoffs",
-    kind="write",
-    description="Change the status or comment of the recorded approval.",
-    sdk="GovernArtifactSignoffApprovalDefinition.save",
-    params=(ARTIFACT_ID, STEP_ID, APPROVAL_STATUS, COMMENT),
-)
-def _update_signoff_approval(client, p):
-    definition = _signoff(client, p).get_approval().get_definition()
-    raw = definition.get_raw()
-    raw["status"] = p["status"]
-    if p.get("comment") is not None:
-        raw["comment"] = p["comment"]
-    definition.save()
-    return definition.get_raw()
+async def add_signoff_feedback(
+    *,
+    artifact_id: ArtifactId,
+    step_id: StepId,
+    group_id: Annotated[
+        NonEmpty, Field(description="Feedback group ID from the signoff configuration.")
+    ],
+    status: FeedbackStatus,
+    comment: Comment = None,
+):
+    """Record a feedback response as the authenticated user, in a feedback group."""
+
+    def _run(client):
+        feedback = _signoff(client, artifact_id, step_id).add_feedback(
+            group_id, status, comment=comment
+        )
+        return feedback.get_definition().get_raw()
+
+    return await _execute(_run, write=True)
 
 
-@_register(
-    "delete_signoff_approval",
-    domain="signoffs",
-    kind="delete",
-    description="Delete the recorded approval; the signoff must be APPROVED, REJECTED or ABANDONED.",
-    sdk="GovernArtifactSignoffApproval.delete",
-    params=(ARTIFACT_ID, STEP_ID),
-)
-def _delete_signoff_approval(client, p):
-    _signoff(client, p).get_approval().delete()
-    return {
-        "deleted": "approval",
-        "artifact_id": p["artifact_id"],
-        "step_id": p["step_id"],
-    }
+async def update_signoff_feedback(
+    *,
+    artifact_id: ArtifactId,
+    step_id: StepId,
+    feedback_id: FeedbackId,
+    status: FeedbackStatus,
+    comment: Comment = None,
+):
+    """Change the status or comment of an existing feedback response."""
+
+    def _run(client):
+        definition = (
+            _signoff(client, artifact_id, step_id)
+            .get_feedback(feedback_id)
+            .get_definition()
+        )
+        raw = definition.get_raw()
+        raw["status"] = status
+        if comment is not None:
+            raw["comment"] = comment
+        definition.save()
+        return definition.get_raw()
+
+    return await _execute(_run, write=True)
 
 
-@_register(
-    "delegate_signoff_approval",
-    domain="signoffs",
-    kind="write",
-    description="Add a delegated approver (one user) to a signoff.",
-    sdk="GovernArtifactSignoff.delegate_approval",
-    params=(ARTIFACT_ID, STEP_ID, USERS_CONTAINER),
-)
-def _delegate_signoff_approval(client, p):
-    signoff = _signoff(client, p)
-    signoff.delegate_approval(_users_container(p["users_container"]))
-    return signoff.get_details().get_raw()
+async def delete_signoff_feedback(
+    *, artifact_id: ArtifactId, step_id: StepId, feedback_id: FeedbackId
+):
+    """Delete a feedback response; the signoff must be WAITING_FOR_FEEDBACK."""
+
+    def _run(client):
+        _signoff(client, artifact_id, step_id).get_feedback(feedback_id).delete()
+        return {"deleted": feedback_id}
+
+    return await _execute(_run, write=True)
 
 
-@_register(
-    "get_signoff_recurrence",
-    domain="signoffs",
-    kind="read",
-    description="Get the recurrence (scheduled reset) configuration of a signoff.",
-    sdk="GovernArtifactSignoff.get_recurrence_configuration",
-    params=(ARTIFACT_ID, STEP_ID),
-)
-def _get_signoff_recurrence(client, p):
-    return _signoff(client, p).get_recurrence_configuration().get_raw()
+async def delegate_signoff_feedback(
+    *,
+    artifact_id: ArtifactId,
+    step_id: StepId,
+    group_id: Annotated[NonEmpty, Field(description="Feedback group ID.")],
+    users_container: DelegateUser,
+):
+    """Add a delegated reviewer (one user) to a feedback group of a signoff."""
+
+    def _run(client):
+        signoff = _signoff(client, artifact_id, step_id)
+        signoff.delegate_feedback(group_id, users_container.model_dump())
+        return signoff.get_details().get_raw()
+
+    return await _execute(_run, write=True)
 
 
-@_register(
-    "update_signoff_recurrence",
-    domain="signoffs",
-    kind="write",
-    description="Replace the recurrence configuration of a signoff: {activated, days, weeks, months, years, reloadConf}.",
-    sdk="GovernArtifactSignoffRecurrenceConfiguration.save",
-    params=(
-        ARTIFACT_ID,
-        STEP_ID,
-        _p("configuration", "object", "Complete recurrence configuration.", True),
-    ),
-)
-def _update_signoff_recurrence(client, p):
-    recurrence = _signoff(client, p).get_recurrence_configuration()
-    _replace_raw(recurrence, p["configuration"]).save()
-    return recurrence.get_raw()
+async def get_signoff_approval(*, artifact_id: ArtifactId, step_id: StepId):
+    """Get the approver response of a signoff."""
+    return await _execute(
+        lambda client: (
+            _signoff(client, artifact_id, step_id)
+            .get_approval()
+            .get_definition()
+            .get_raw()
+        )
+    )
+
+
+async def add_signoff_approval(
+    *,
+    artifact_id: ArtifactId,
+    step_id: StepId,
+    status: ApprovalStatus,
+    comment: Comment = None,
+):
+    """Record the final approval decision as the authenticated user."""
+
+    def _run(client):
+        signoff = _signoff(client, artifact_id, step_id)
+        signoff.add_approval(status, comment=comment)
+        return signoff.get_approval().get_definition().get_raw()
+
+    return await _execute(_run, write=True)
+
+
+async def update_signoff_approval(
+    *,
+    artifact_id: ArtifactId,
+    step_id: StepId,
+    status: ApprovalStatus,
+    comment: Comment = None,
+):
+    """Change the status or comment of the recorded approval."""
+
+    def _run(client):
+        definition = (
+            _signoff(client, artifact_id, step_id).get_approval().get_definition()
+        )
+        raw = definition.get_raw()
+        raw["status"] = status
+        if comment is not None:
+            raw["comment"] = comment
+        definition.save()
+        return definition.get_raw()
+
+    return await _execute(_run, write=True)
+
+
+async def delete_signoff_approval(*, artifact_id: ArtifactId, step_id: StepId):
+    """Delete the recorded approval; the signoff must be APPROVED, REJECTED or ABANDONED."""
+
+    def _run(client):
+        _signoff(client, artifact_id, step_id).get_approval().delete()
+        return {
+            "deleted": "approval",
+            "artifact_id": artifact_id,
+            "step_id": step_id,
+        }
+
+    return await _execute(_run, write=True)
+
+
+async def delegate_signoff_approval(
+    *, artifact_id: ArtifactId, step_id: StepId, users_container: DelegateUser
+):
+    """Add a delegated approver (one user) to a signoff."""
+
+    def _run(client):
+        signoff = _signoff(client, artifact_id, step_id)
+        signoff.delegate_approval(users_container.model_dump())
+        return signoff.get_details().get_raw()
+
+    return await _execute(_run, write=True)
+
+
+async def get_signoff_recurrence(*, artifact_id: ArtifactId, step_id: StepId):
+    """Get the recurrence (scheduled reset) configuration of a signoff."""
+    return await _execute(
+        lambda client: (
+            _signoff(client, artifact_id, step_id)
+            .get_recurrence_configuration()
+            .get_raw()
+        )
+    )
+
+
+async def update_signoff_recurrence(
+    *,
+    artifact_id: ArtifactId,
+    step_id: StepId,
+    configuration: Annotated[
+        dict[str, Any], Field(description="Complete recurrence configuration.")
+    ],
+):
+    """Replace the recurrence configuration of a signoff: {activated, days, weeks, months, years, reloadConf}."""
+
+    def _run(client):
+        recurrence = _signoff(
+            client, artifact_id, step_id
+        ).get_recurrence_configuration()
+        _replace_raw(recurrence, configuration).save()
+        return recurrence.get_raw()
+
+    return await _execute(_run, write=True)
 
 
 # ---------------------------------------------------------------------------
@@ -787,280 +877,279 @@ def _update_signoff_recurrence(client, p):
 # ---------------------------------------------------------------------------
 
 
-@_register(
-    "list_blueprints",
-    domain="blueprints",
-    kind="read",
-    description="List readable blueprints; each item nests the blueprint under 'blueprint'.",
-    sdk="GovernClient.list_blueprints",
-)
-def _list_blueprints(client, p):
-    return [item.get_raw() for item in client.list_blueprints()]
-
-
-@_register(
-    "get_blueprint",
-    domain="blueprints",
-    kind="read",
-    description="Get a blueprint: name, icon and colors.",
-    sdk="GovernBlueprint.get_definition",
-    params=(BLUEPRINT_ID,),
-)
-def _get_blueprint(client, p):
-    return client.get_blueprint(p["blueprint_id"]).get_definition().get_raw()
-
-
-@_register(
-    "list_blueprint_versions",
-    domain="blueprints",
-    kind="read",
-    description="List the versions of a blueprint with their status. Set include_drafts to also list DRAFT versions.",
-    sdk="GovernBlueprint.list_versions, GovernAdminBlueprint.list_versions",
-    params=(
-        BLUEPRINT_ID,
-        _p(
-            "include_drafts",
-            "boolean",
-            "Use the blueprint designer listing, which also returns DRAFT versions. Needs blueprint designer rights.",
-        ),
-    ),
-)
-def _list_blueprint_versions(client, p):
-    if p.get("include_drafts"):
-        blueprint = _admin_blueprint(client, p)
-    else:
-        blueprint = client.get_blueprint(p["blueprint_id"])
-    return [item.get_raw() for item in blueprint.list_versions()]
-
-
-@_register(
-    "get_blueprint_version",
-    domain="blueprints",
-    kind="read",
-    description="Get a blueprint version definition (fields, workflow, views, hooks) and its trace (status, origin).",
-    sdk="GovernBlueprintVersion.get_definition",
-    params=(BLUEPRINT_ID, VERSION_ID),
-)
-def _get_blueprint_version(client, p):
-    version = client.get_blueprint(p["blueprint_id"]).get_version(p["version_id"])
-    return _version_state(version)
-
-
-@_register(
-    "create_blueprint",
-    domain="blueprints",
-    kind="write",
-    description="Create a blueprint (designer). The body holds name, icon, color and backgroundColor, no id.",
-    sdk="GovernAdminBlueprintDesigner.create_blueprint",
-    params=(NEW_IDENTIFIER, _p("blueprint", "object", "Blueprint metadata.", True)),
-)
-def _create_blueprint(client, p):
-    designer = client.get_blueprint_designer()
-    blueprint = designer.create_blueprint(p["new_identifier"], p["blueprint"])
-    return blueprint.get_definition().get_raw()
-
-
-@_register(
-    "update_blueprint",
-    domain="blueprints",
-    kind="write",
-    description="Replace the blueprint metadata (name, icon, colors); versions are edited separately.",
-    sdk="GovernAdminBlueprintDefinition.save",
-    params=(
-        BLUEPRINT_ID,
-        _p("blueprint", "object", "Complete blueprint metadata.", True),
-    ),
-)
-def _update_blueprint(client, p):
-    blueprint = _admin_blueprint(client, p)
-    _replace_raw(
-        blueprint.get_definition(), _with_id(p["blueprint"], p["blueprint_id"])
-    ).save()
-    return blueprint.get_definition().get_raw()
-
-
-@_register(
-    "delete_blueprint",
-    domain="blueprints",
-    kind="delete",
-    description="Delete a blueprint; its versions must hold no artifacts.",
-    sdk="GovernAdminBlueprint.delete",
-    params=(BLUEPRINT_ID,),
-)
-def _delete_blueprint(client, p):
-    _admin_blueprint(client, p).delete()
-    return {"deleted": p["blueprint_id"]}
-
-
-@_register(
-    "create_blueprint_version",
-    domain="blueprints",
-    kind="write",
-    description="Create a DRAFT blueprint version, optionally forked from an origin version.",
-    sdk="GovernAdminBlueprint.create_version",
-    params=(
-        BLUEPRINT_ID,
-        NEW_IDENTIFIER,
-        _p("name", "string", "Display name of the version."),
-        _p(
-            "origin_version_id",
-            "string",
-            "Version to copy fields, workflow and views from.",
-        ),
-    ),
-)
-def _create_blueprint_version(client, p):
-    version = _admin_blueprint(client, p).create_version(
-        p["new_identifier"],
-        name=p.get("name"),
-        origin_version_id=p.get("origin_version_id"),
+async def list_blueprints():
+    """List readable blueprints; each item nests the blueprint under 'blueprint'."""
+    return await _execute(
+        lambda client: [item.get_raw() for item in client.list_blueprints()]
     )
-    return _version_state(version)
 
 
-@_register(
-    "update_blueprint_version",
-    domain="blueprints",
-    kind="write",
-    description="Replace a blueprint version definition; a version with artifacts needs danger_zone_accepted, which migrates them and can discard field data.",
-    sdk="GovernAdminBlueprintVersionDefinition.save",
-    params=(
-        BLUEPRINT_ID,
-        VERSION_ID,
-        _p(
-            "definition",
-            "object",
-            "The definition object of get_blueprint_version (not the whole result), edited.",
-            True,
+async def get_blueprint(*, blueprint_id: BlueprintId):
+    """Get a blueprint: name, icon and colors."""
+    return await _execute(
+        lambda client: client.get_blueprint(blueprint_id).get_definition().get_raw()
+    )
+
+
+async def list_blueprint_versions(
+    *,
+    blueprint_id: BlueprintId,
+    include_drafts: Annotated[
+        bool | None,
+        Field(
+            description="Use the blueprint designer listing, which also returns DRAFT versions. Needs blueprint designer rights."
         ),
-        _p(
-            "danger_zone_accepted",
-            "boolean",
-            "Save although artifacts use this version; they are migrated and can lose field data.",
-        ),
-    ),
-)
-def _update_blueprint_version(client, p):
-    if "definition" in p["definition"] and "trace" in p["definition"]:
-        raise ValueError(
-            "Pass the 'definition' object of get_blueprint_version, not the whole "
-            "result: saving the result would erase the version's fields and workflow."
+    ] = None,
+):
+    """List the versions of a blueprint with their status. Set include_drafts to also list DRAFT versions."""
+
+    def _run(client):
+        if include_drafts:
+            blueprint = _admin_blueprint(client, blueprint_id)
+        else:
+            blueprint = client.get_blueprint(blueprint_id)
+        return [item.get_raw() for item in blueprint.list_versions()]
+
+    return await _execute(_run)
+
+
+async def get_blueprint_version(
+    *,
+    blueprint_id: BlueprintId,
+    version_id: VersionId,
+    for_edit: Annotated[
+        bool | None,
+        Field(description="Read the editable designer definition, including drafts."),
+    ] = None,
+):
+    """Get a blueprint version definition (fields, workflow, views, hooks) and its trace (status, origin)."""
+
+    def _run(client):
+        if for_edit:
+            return _version_state(_admin_version(client, blueprint_id, version_id))
+        version = client.get_blueprint(blueprint_id).get_version(version_id)
+        return _version_state(version)
+
+    return await _execute(_run)
+
+
+async def create_blueprint(
+    *,
+    new_identifier: NewIdentifier,
+    blueprint: Annotated[dict[str, Any], Field(description="Blueprint metadata.")],
+):
+    """Create a blueprint (designer). The body holds name, icon, color and backgroundColor, no id."""
+
+    def _run(client):
+        designer = client.get_blueprint_designer()
+        target_blueprint = designer.create_blueprint(new_identifier, blueprint)
+        return target_blueprint.get_definition().get_raw()
+
+    return await _execute(_run, write=True)
+
+
+async def update_blueprint(
+    *,
+    blueprint_id: BlueprintId,
+    blueprint: Annotated[
+        dict[str, Any], Field(description="Complete blueprint metadata.")
+    ],
+):
+    """Replace the blueprint metadata (name, icon, colors); versions are edited separately."""
+
+    def _run(client):
+        target_blueprint = _admin_blueprint(client, blueprint_id)
+        _replace_raw(
+            target_blueprint.get_definition(), _with_id(blueprint, blueprint_id)
+        ).save()
+        return target_blueprint.get_definition().get_raw()
+
+    return await _execute(_run, write=True)
+
+
+async def delete_blueprint(*, blueprint_id: BlueprintId):
+    """Delete a blueprint; its versions must hold no artifacts."""
+
+    def _run(client):
+        _admin_blueprint(client, blueprint_id).delete()
+        return {"deleted": blueprint_id}
+
+    return await _execute(_run, write=True)
+
+
+async def create_blueprint_version(
+    *,
+    blueprint_id: BlueprintId,
+    new_identifier: NewIdentifier,
+    name: Annotated[
+        str | None, Field(description="Display name of the version.")
+    ] = None,
+    origin_version_id: Annotated[
+        str | None,
+        Field(description="Version to copy fields, workflow and views from."),
+    ] = None,
+):
+    """Create a DRAFT blueprint version, optionally forked from an origin version."""
+
+    def _run(client):
+        version = _admin_blueprint(client, blueprint_id).create_version(
+            new_identifier,
+            name=name,
+            origin_version_id=origin_version_id,
         )
-    version = _admin_version(client, p)
-    definition = _replace_raw(version.get_definition(), p["definition"])
-    definition.save(danger_zone_accepted=p.get("danger_zone_accepted"))
-    return _version_state(version)
+        return _version_state(version)
+
+    return await _execute(_run, write=True)
 
 
-@_register(
-    "set_blueprint_version_status",
-    domain="blueprints",
-    kind="write",
-    description="Set a blueprint version status: DRAFT, ACTIVE or ARCHIVED.",
-    sdk="GovernAdminBlueprintVersionTrace.set_status",
-    params=(BLUEPRINT_ID, VERSION_ID, _p("status", "string", "Target status.", True)),
-)
-def _set_blueprint_version_status(client, p):
-    version = _admin_version(client, p)
-    version.get_trace().set_status(p["status"])
-    return version.get_trace().get_raw()
+async def update_blueprint_version(
+    *,
+    blueprint_id: BlueprintId,
+    version_id: VersionId,
+    definition: Annotated[
+        dict[str, Any],
+        Field(
+            description="The definition object of get_blueprint_version (not the whole result), edited."
+        ),
+    ],
+    danger_zone_accepted: Annotated[
+        bool | None,
+        Field(
+            description="Save although artifacts use this version; they are migrated and can lose field data."
+        ),
+    ] = None,
+):
+    """Replace a blueprint version definition; a version with artifacts needs danger_zone_accepted, which migrates them and can discard field data."""
+
+    def _run(client):
+        if "definition" in definition and "trace" in definition:
+            raise ValueError(
+                "Pass the 'definition' object of get_blueprint_version, not the whole "
+                "result: saving the result would erase the version's fields and workflow."
+            )
+        version = _admin_version(client, blueprint_id, version_id)
+        stored_definition = _replace_raw(version.get_definition(), definition)
+        stored_definition.save(danger_zone_accepted=danger_zone_accepted)
+        return _version_state(version)
+
+    return await _execute(_run, write=True)
 
 
-@_register(
-    "delete_blueprint_version",
-    domain="blueprints",
-    kind="delete",
-    description="Delete a blueprint version; it must hold no artifacts.",
-    sdk="GovernAdminBlueprintVersion.delete",
-    params=(BLUEPRINT_ID, VERSION_ID),
-)
-def _delete_blueprint_version(client, p):
-    _admin_version(client, p).delete()
-    return {"deleted": p["version_id"], "blueprint_id": p["blueprint_id"]}
+async def set_blueprint_version_status(
+    *,
+    blueprint_id: BlueprintId,
+    version_id: VersionId,
+    status: Annotated[
+        Literal["DRAFT", "ACTIVE", "ARCHIVED"], Field(description="Target status.")
+    ],
+):
+    """Set a blueprint version status: DRAFT, ACTIVE or ARCHIVED."""
+
+    def _run(client):
+        version = _admin_version(client, blueprint_id, version_id)
+        version.get_trace().set_status(status)
+        return version.get_trace().get_raw()
+
+    return await _execute(_run, write=True)
 
 
-@_register(
-    "list_signoff_configurations",
-    domain="blueprints",
-    kind="read",
-    description="List the signoff configurations (review gates) of a blueprint version.",
-    sdk="GovernAdminBlueprintVersion.list_signoff_configurations",
-    params=(BLUEPRINT_ID, VERSION_ID),
-)
-def _list_signoff_configurations(client, p):
-    return [
-        item.get_raw()
-        for item in _admin_version(client, p).list_signoff_configurations()
-    ]
+async def delete_blueprint_version(*, blueprint_id: BlueprintId, version_id: VersionId):
+    """Delete a blueprint version; it must hold no artifacts."""
+
+    def _run(client):
+        _admin_version(client, blueprint_id, version_id).delete()
+        return {"deleted": version_id, "blueprint_id": blueprint_id}
+
+    return await _execute(_run, write=True)
 
 
-@_register(
-    "get_signoff_configuration",
-    domain="blueprints",
-    kind="read",
-    description="Get the signoff configuration of one workflow step.",
-    sdk="GovernAdminSignoffConfiguration.get_definition",
-    params=(BLUEPRINT_ID, VERSION_ID, STEP_ID),
-)
-def _get_signoff_configuration(client, p):
-    configuration = _admin_version(client, p).get_signoff_configuration(p["step_id"])
-    return configuration.get_definition().get_raw()
+async def list_signoff_configurations(
+    *, blueprint_id: BlueprintId, version_id: VersionId
+):
+    """List the signoff configurations (review gates) of a blueprint version."""
+
+    def _run(client):
+        return [
+            item.get_raw()
+            for item in _admin_version(
+                client, blueprint_id, version_id
+            ).list_signoff_configurations()
+        ]
+
+    return await _execute(_run)
 
 
-@_register(
-    "create_signoff_configuration",
-    domain="blueprints",
-    kind="write",
-    description="Create a review gate on a workflow step: {title, mandatory, feedbackUsersGroups, approvers, recurrenceConfiguration}, no id.",
-    sdk="GovernAdminBlueprintVersion.create_signoff_configuration",
-    params=(
-        BLUEPRINT_ID,
-        VERSION_ID,
-        STEP_ID,
-        _p("configuration", "object", "Signoff configuration without an id.", True),
-    ),
-)
-def _create_signoff_configuration(client, p):
-    configuration = _admin_version(client, p).create_signoff_configuration(
-        p["step_id"], p["configuration"]
-    )
-    return configuration.get_definition().get_raw()
+async def get_signoff_configuration(
+    *, blueprint_id: BlueprintId, version_id: VersionId, step_id: StepId
+):
+    """Get the signoff configuration of one workflow step."""
+
+    def _run(client):
+        configuration = _admin_version(
+            client, blueprint_id, version_id
+        ).get_signoff_configuration(step_id)
+        return configuration.get_definition().get_raw()
+
+    return await _execute(_run)
 
 
-@_register(
-    "update_signoff_configuration",
-    domain="blueprints",
-    kind="write",
-    description="Replace the signoff configuration of a workflow step.",
-    sdk="GovernAdminSignoffConfigurationDefinition.save",
-    params=(
-        BLUEPRINT_ID,
-        VERSION_ID,
-        STEP_ID,
-        _p("configuration", "object", "Complete signoff configuration.", True),
-    ),
-)
-def _update_signoff_configuration(client, p):
-    configuration = _admin_version(client, p).get_signoff_configuration(p["step_id"])
-    _replace_raw(configuration.get_definition(), p["configuration"]).save()
-    return configuration.get_definition().get_raw()
+async def create_signoff_configuration(
+    *,
+    blueprint_id: BlueprintId,
+    version_id: VersionId,
+    step_id: StepId,
+    configuration: Annotated[
+        dict[str, Any], Field(description="Signoff configuration without an id.")
+    ],
+):
+    """Create a review gate on a workflow step: {title, mandatory, feedbackUsersGroups, approvers, recurrenceConfiguration}, no id."""
+
+    def _run(client):
+        gate = _admin_version(
+            client, blueprint_id, version_id
+        ).create_signoff_configuration(step_id, configuration)
+        return gate.get_definition().get_raw()
+
+    return await _execute(_run, write=True)
 
 
-@_register(
-    "delete_signoff_configuration",
-    domain="blueprints",
-    kind="delete",
-    description="Delete the signoff configuration of a workflow step.",
-    sdk="GovernAdminSignoffConfiguration.delete",
-    params=(BLUEPRINT_ID, VERSION_ID, STEP_ID),
-)
-def _delete_signoff_configuration(client, p):
-    _admin_version(client, p).get_signoff_configuration(p["step_id"]).delete()
-    return {
-        "deleted": p["step_id"],
-        "blueprint_id": p["blueprint_id"],
-        "version_id": p["version_id"],
-    }
+async def update_signoff_configuration(
+    *,
+    blueprint_id: BlueprintId,
+    version_id: VersionId,
+    step_id: StepId,
+    configuration: Annotated[
+        dict[str, Any], Field(description="Complete signoff configuration.")
+    ],
+):
+    """Replace the signoff configuration of a workflow step."""
+
+    def _run(client):
+        gate = _admin_version(
+            client, blueprint_id, version_id
+        ).get_signoff_configuration(step_id)
+        _replace_raw(gate.get_definition(), configuration).save()
+        return gate.get_definition().get_raw()
+
+    return await _execute(_run, write=True)
+
+
+async def delete_signoff_configuration(
+    *, blueprint_id: BlueprintId, version_id: VersionId, step_id: StepId
+):
+    """Delete the signoff configuration of a workflow step."""
+
+    def _run(client):
+        _admin_version(client, blueprint_id, version_id).get_signoff_configuration(
+            step_id
+        ).delete()
+        return {
+            "deleted": step_id,
+            "blueprint_id": blueprint_id,
+            "version_id": version_id,
+        }
+
+    return await _execute(_run, write=True)
 
 
 # ---------------------------------------------------------------------------
@@ -1068,257 +1157,210 @@ def _delete_signoff_configuration(client, p):
 # ---------------------------------------------------------------------------
 
 
-@_register(
-    "list_roles",
-    domain="roles",
-    kind="read",
-    description="List roles.",
-    sdk="GovernAdminRolesPermissionsHandler.list_roles",
-)
-def _list_roles(client, p):
-    return [item.get_raw() for item in _roles(client).list_roles()]
-
-
-@_register(
-    "get_role",
-    domain="roles",
-    kind="read",
-    description="Get a role definition.",
-    sdk="GovernAdminRole.get_definition",
-    params=(ROLE_ID,),
-)
-def _get_role(client, p):
-    return _roles(client).get_role(p["role_id"]).get_definition().get_raw()
-
-
-@_register(
-    "create_role",
-    domain="roles",
-    kind="write",
-    description="Create a role: {label, description}.",
-    sdk="GovernAdminRolesPermissionsHandler.create_role",
-    params=(
-        NEW_IDENTIFIER,
-        _p("role", "object", "Role definition without an id.", True),
-    ),
-)
-def _create_role(client, p):
-    return (
-        _roles(client)
-        .create_role(p["new_identifier"], p["role"])
-        .get_definition()
-        .get_raw()
+async def list_roles():
+    """List roles."""
+    return await _execute(
+        lambda client: [item.get_raw() for item in _roles(client).list_roles()]
     )
 
 
-@_register(
-    "update_role",
-    domain="roles",
-    kind="write",
-    description="Replace a role definition.",
-    sdk="GovernAdminRoleDefinition.save",
-    params=(ROLE_ID, _p("role", "object", "Complete role definition.", True)),
-)
-def _update_role(client, p):
-    role = _roles(client).get_role(p["role_id"])
-    _replace_raw(role.get_definition(), _with_id(p["role"], p["role_id"])).save()
-    return role.get_definition().get_raw()
-
-
-@_register(
-    "delete_role",
-    domain="roles",
-    kind="delete",
-    description="Delete a role.",
-    sdk="GovernAdminRole.delete",
-    params=(ROLE_ID,),
-)
-def _delete_role(client, p):
-    _roles(client).get_role(p["role_id"]).delete()
-    return {"deleted": p["role_id"]}
-
-
-@_register(
-    "list_role_assignments",
-    domain="roles",
-    kind="read",
-    description="List the role assignments of every blueprint.",
-    sdk="GovernAdminRolesPermissionsHandler.list_role_assignments",
-)
-def _list_role_assignments(client, p):
-    return [item.get_raw() for item in _roles(client).list_role_assignments()]
-
-
-@_register(
-    "get_role_assignments",
-    domain="roles",
-    kind="read",
-    description="Get the role assignments of a blueprint: roleAssignmentsRules keyed by role ID.",
-    sdk="GovernAdminBlueprintRoleAssignments.get_definition",
-    params=(BLUEPRINT_ID,),
-)
-def _get_role_assignments(client, p):
-    return (
-        _roles(client)
-        .get_role_assignments(p["blueprint_id"])
-        .get_definition()
-        .get_raw()
+async def get_role(*, role_id: RoleId):
+    """Get a role definition."""
+    return await _execute(
+        lambda client: _roles(client).get_role(role_id).get_definition().get_raw()
     )
 
 
-@_register(
-    "create_role_assignments",
-    domain="roles",
-    kind="write",
-    description="Create the role assignments of a blueprint: {blueprintId, roleAssignmentsRules}.",
-    sdk="GovernAdminRolesPermissionsHandler.create_role_assignments",
-    params=(
-        _p(
-            "role_assignments",
-            "object",
-            "Role assignments including blueprintId.",
-            True,
-        ),
-    ),
-)
-def _create_role_assignments(client, p):
-    assignments = _roles(client).create_role_assignments(p["role_assignments"])
-    return assignments.get_definition().get_raw()
+async def create_role(
+    *,
+    new_identifier: NewIdentifier,
+    role: Annotated[
+        dict[str, Any], Field(description="Role definition without an id.")
+    ],
+):
+    """Create a role: {label, description}."""
+
+    def _run(client):
+        return (
+            _roles(client).create_role(new_identifier, role).get_definition().get_raw()
+        )
+
+    return await _execute(_run, write=True)
 
 
-@_register(
-    "update_role_assignments",
-    domain="roles",
-    kind="write",
-    description="Replace the role assignments of a blueprint; preserve the other roles' rules.",
-    sdk="GovernAdminBlueprintRoleAssignmentsDefinition.save",
-    params=(
-        BLUEPRINT_ID,
-        _p("role_assignments", "object", "Complete role assignments.", True),
-    ),
-)
-def _update_role_assignments(client, p):
-    assignments = _roles(client).get_role_assignments(p["blueprint_id"])
-    _replace_raw(assignments.get_definition(), p["role_assignments"]).save()
-    return assignments.get_definition().get_raw()
+async def update_role(
+    *,
+    role_id: RoleId,
+    role: Annotated[dict[str, Any], Field(description="Complete role definition.")],
+):
+    """Replace a role definition."""
+
+    def _run(client):
+        target_role = _roles(client).get_role(role_id)
+        _replace_raw(target_role.get_definition(), _with_id(role, role_id)).save()
+        return target_role.get_definition().get_raw()
+
+    return await _execute(_run, write=True)
 
 
-@_register(
-    "delete_role_assignments",
-    domain="roles",
-    kind="delete",
-    description="Delete every role assignment of a blueprint.",
-    sdk="GovernAdminBlueprintRoleAssignments.delete",
-    params=(BLUEPRINT_ID,),
-)
-def _delete_role_assignments(client, p):
-    _roles(client).get_role_assignments(p["blueprint_id"]).delete()
-    return {"deleted": "role_assignments", "blueprint_id": p["blueprint_id"]}
+async def delete_role(*, role_id: RoleId):
+    """Delete a role."""
+
+    def _run(client):
+        _roles(client).get_role(role_id).delete()
+        return {"deleted": role_id}
+
+    return await _execute(_run, write=True)
 
 
-@_register(
-    "get_default_blueprint_permissions",
-    domain="roles",
-    kind="read",
-    description="Get the default permissions applied to blueprints without their own.",
-    sdk="GovernAdminRolesPermissionsHandler.get_default_permissions_definition",
-)
-def _get_default_blueprint_permissions(client, p):
-    return _roles(client).get_default_permissions_definition().get_raw()
-
-
-@_register(
-    "update_default_blueprint_permissions",
-    domain="roles",
-    kind="write",
-    description="Replace the default blueprint permissions.",
-    sdk="GovernAdminDefaultPermissionsDefinition.save",
-    params=(_p("permissions", "object", "Complete default permissions.", True),),
-)
-def _update_default_blueprint_permissions(client, p):
-    definition = _roles(client).get_default_permissions_definition()
-    _replace_raw(definition, p["permissions"]).save()
-    return _roles(client).get_default_permissions_definition().get_raw()
-
-
-@_register(
-    "list_blueprint_permissions",
-    domain="roles",
-    kind="read",
-    description="List the blueprints that carry their own permissions.",
-    sdk="GovernAdminRolesPermissionsHandler.list_blueprint_permissions",
-)
-def _list_blueprint_permissions(client, p):
-    return [item.get_raw() for item in _roles(client).list_blueprint_permissions()]
-
-
-@_register(
-    "get_blueprint_permissions",
-    domain="roles",
-    kind="read",
-    description="Get the permissions of a blueprint.",
-    sdk="GovernAdminBlueprintPermissions.get_definition",
-    params=(BLUEPRINT_ID,),
-)
-def _get_blueprint_permissions(client, p):
-    return (
-        _roles(client)
-        .get_blueprint_permissions(p["blueprint_id"])
-        .get_definition()
-        .get_raw()
+async def list_role_assignments():
+    """List the role assignments of every blueprint."""
+    return await _execute(
+        lambda client: [
+            item.get_raw() for item in _roles(client).list_role_assignments()
+        ]
     )
 
 
-@_register(
-    "create_blueprint_permissions",
-    domain="roles",
-    kind="write",
-    description="Create the permissions of a blueprint: {blueprintId, permissions}.",
-    sdk="GovernAdminRolesPermissionsHandler.create_blueprint_permissions",
-    params=(
-        _p(
-            "blueprint_permissions",
-            "object",
-            "Permissions including blueprintId.",
-            True,
-        ),
-    ),
-)
-def _create_blueprint_permissions(client, p):
-    permissions = _roles(client).create_blueprint_permissions(
-        p["blueprint_permissions"]
+async def get_role_assignments(*, blueprint_id: BlueprintId):
+    """Get the role assignments of a blueprint: roleAssignmentsRules keyed by role ID."""
+
+    def _run(client):
+        return (
+            _roles(client).get_role_assignments(blueprint_id).get_definition().get_raw()
+        )
+
+    return await _execute(_run)
+
+
+async def create_role_assignments(
+    *,
+    role_assignments: Annotated[
+        dict[str, Any], Field(description="Role assignments including blueprintId.")
+    ],
+):
+    """Create the role assignments of a blueprint: {blueprintId, roleAssignmentsRules}."""
+
+    def _run(client):
+        assignments = _roles(client).create_role_assignments(role_assignments)
+        return assignments.get_definition().get_raw()
+
+    return await _execute(_run, write=True)
+
+
+async def update_role_assignments(
+    *,
+    blueprint_id: BlueprintId,
+    role_assignments: Annotated[
+        dict[str, Any], Field(description="Complete role assignments.")
+    ],
+):
+    """Replace the role assignments of a blueprint; preserve the other roles' rules."""
+
+    def _run(client):
+        assignments = _roles(client).get_role_assignments(blueprint_id)
+        _replace_raw(assignments.get_definition(), role_assignments).save()
+        return assignments.get_definition().get_raw()
+
+    return await _execute(_run, write=True)
+
+
+async def delete_role_assignments(*, blueprint_id: BlueprintId):
+    """Delete every role assignment of a blueprint."""
+
+    def _run(client):
+        _roles(client).get_role_assignments(blueprint_id).delete()
+        return {"deleted": "role_assignments", "blueprint_id": blueprint_id}
+
+    return await _execute(_run, write=True)
+
+
+async def get_default_blueprint_permissions():
+    """Get the default permissions applied to blueprints without their own."""
+    return await _execute(
+        lambda client: _roles(client).get_default_permissions_definition().get_raw()
     )
-    return permissions.get_definition().get_raw()
 
 
-@_register(
-    "update_blueprint_permissions",
-    domain="roles",
-    kind="write",
-    description="Replace the permissions of a blueprint.",
-    sdk="GovernAdminBlueprintPermissionsDefinition.save",
-    params=(
-        BLUEPRINT_ID,
-        _p("blueprint_permissions", "object", "Complete permissions.", True),
-    ),
-)
-def _update_blueprint_permissions(client, p):
-    permissions = _roles(client).get_blueprint_permissions(p["blueprint_id"])
-    _replace_raw(permissions.get_definition(), p["blueprint_permissions"]).save()
-    return permissions.get_definition().get_raw()
+async def update_default_blueprint_permissions(
+    *,
+    permissions: Annotated[
+        dict[str, Any], Field(description="Complete default permissions.")
+    ],
+):
+    """Replace the default blueprint permissions."""
+
+    def _run(client):
+        definition = _roles(client).get_default_permissions_definition()
+        _replace_raw(definition, permissions).save()
+        return _roles(client).get_default_permissions_definition().get_raw()
+
+    return await _execute(_run, write=True)
 
 
-@_register(
-    "delete_blueprint_permissions",
-    domain="roles",
-    kind="delete",
-    description="Delete the permissions of a blueprint so the defaults apply again.",
-    sdk="GovernAdminBlueprintPermissions.delete",
-    params=(BLUEPRINT_ID,),
-)
-def _delete_blueprint_permissions(client, p):
-    _roles(client).get_blueprint_permissions(p["blueprint_id"]).delete()
-    return {"deleted": "blueprint_permissions", "blueprint_id": p["blueprint_id"]}
+async def list_blueprint_permissions():
+    """List the blueprints that carry their own permissions."""
+    return await _execute(
+        lambda client: [
+            item.get_raw() for item in _roles(client).list_blueprint_permissions()
+        ]
+    )
+
+
+async def get_blueprint_permissions(*, blueprint_id: BlueprintId):
+    """Get the permissions of a blueprint."""
+
+    def _run(client):
+        return (
+            _roles(client)
+            .get_blueprint_permissions(blueprint_id)
+            .get_definition()
+            .get_raw()
+        )
+
+    return await _execute(_run)
+
+
+async def create_blueprint_permissions(
+    *,
+    blueprint_permissions: Annotated[
+        dict[str, Any], Field(description="Permissions including blueprintId.")
+    ],
+):
+    """Create the permissions of a blueprint: {blueprintId, permissions}."""
+
+    def _run(client):
+        permissions = _roles(client).create_blueprint_permissions(blueprint_permissions)
+        return permissions.get_definition().get_raw()
+
+    return await _execute(_run, write=True)
+
+
+async def update_blueprint_permissions(
+    *,
+    blueprint_id: BlueprintId,
+    blueprint_permissions: Annotated[
+        dict[str, Any], Field(description="Complete permissions.")
+    ],
+):
+    """Replace the permissions of a blueprint."""
+
+    def _run(client):
+        permissions = _roles(client).get_blueprint_permissions(blueprint_id)
+        _replace_raw(permissions.get_definition(), blueprint_permissions).save()
+        return permissions.get_definition().get_raw()
+
+    return await _execute(_run, write=True)
+
+
+async def delete_blueprint_permissions(*, blueprint_id: BlueprintId):
+    """Delete the permissions of a blueprint so the defaults apply again."""
+
+    def _run(client):
+        _roles(client).get_blueprint_permissions(blueprint_id).delete()
+        return {"deleted": "blueprint_permissions", "blueprint_id": blueprint_id}
+
+    return await _execute(_run, write=True)
 
 
 # ---------------------------------------------------------------------------
@@ -1326,193 +1368,197 @@ def _delete_blueprint_permissions(client, p):
 # ---------------------------------------------------------------------------
 
 
-@_register(
-    "list_custom_pages",
-    domain="custom_pages",
-    kind="read",
-    description="List the custom pages visible to the authenticated user.",
-    sdk="GovernClient.list_custom_pages",
-)
-def _list_custom_pages(client, p):
-    return [item.get_raw() for item in client.list_custom_pages()]
-
-
-@_register(
-    "get_custom_page",
-    domain="custom_pages",
-    kind="read",
-    description="Get a custom page as the authenticated user sees it.",
-    sdk="GovernCustomPage.get_definition",
-    params=(CUSTOM_PAGE_ID,),
-)
-def _get_custom_page(client, p):
-    return client.get_custom_page(p["custom_page_id"]).get_definition().get_raw()
-
-
-@_register(
-    "get_custom_page_definition",
-    domain="custom_pages",
-    kind="read",
-    description="Get the editable definition of a custom page (designer).",
-    sdk="GovernAdminCustomPage.get_definition",
-    params=(CUSTOM_PAGE_ID,),
-)
-def _get_custom_page_definition(client, p):
-    return (
-        _pages(client).get_custom_page(p["custom_page_id"]).get_definition().get_raw()
+async def list_custom_pages():
+    """List the custom pages visible to the authenticated user."""
+    return await _execute(
+        lambda client: [item.get_raw() for item in client.list_custom_pages()]
     )
 
 
-@_register(
-    "create_custom_page",
-    domain="custom_pages",
-    kind="write",
-    description="Create a custom page; copy the definition shape from an existing page of the same type.",
-    sdk="GovernAdminCustomPagesHandler.create_custom_page",
-    params=(
-        NEW_IDENTIFIER,
-        _p("custom_page", "object", "Custom page definition without an id.", True),
-    ),
-)
-def _create_custom_page(client, p):
-    page = _pages(client).create_custom_page(p["new_identifier"], p["custom_page"])
-    return page.get_definition().get_raw()
+async def get_custom_page(*, custom_page_id: CustomPageId):
+    """Get a custom page as the authenticated user sees it."""
+    return await _execute(
+        lambda client: client.get_custom_page(custom_page_id).get_definition().get_raw()
+    )
 
 
-@_register(
-    "update_custom_page",
-    domain="custom_pages",
-    kind="write",
-    description="Replace a custom page definition.",
-    sdk="GovernAdminCustomPageDefinition.save",
-    params=(
-        CUSTOM_PAGE_ID,
-        _p("custom_page", "object", "Complete custom page definition.", True),
-    ),
-)
-def _update_custom_page(client, p):
-    page = _pages(client).get_custom_page(p["custom_page_id"])
-    _replace_raw(
-        page.get_definition(), _with_id(p["custom_page"], p["custom_page_id"])
-    ).save()
-    return page.get_definition().get_raw()
+async def get_custom_page_definition(*, custom_page_id: CustomPageId):
+    """Get the editable definition of a custom page (designer)."""
+
+    def _run(client):
+        return _pages(client).get_custom_page(custom_page_id).get_definition().get_raw()
+
+    return await _execute(_run)
 
 
-@_register(
-    "delete_custom_page",
-    domain="custom_pages",
-    kind="delete",
-    description="Delete a custom page.",
-    sdk="GovernAdminCustomPage.delete",
-    params=(CUSTOM_PAGE_ID,),
-)
-def _delete_custom_page(client, p):
-    _pages(client).get_custom_page(p["custom_page_id"]).delete()
-    return {"deleted": p["custom_page_id"]}
+async def create_custom_page(
+    *,
+    new_identifier: NewIdentifier,
+    custom_page: Annotated[
+        dict[str, Any], Field(description="Custom page definition without an id.")
+    ],
+):
+    """Create a custom page; copy the definition shape from an existing page of the same type."""
+
+    def _run(client):
+        page = _pages(client).create_custom_page(new_identifier, custom_page)
+        return page.get_definition().get_raw()
+
+    return await _execute(_run, write=True)
 
 
-@_register(
-    "get_custom_pages_order",
-    domain="custom_pages",
-    kind="read",
-    description="Get the display order of the custom pages as a list of IDs.",
-    sdk="GovernAdminCustomPagesHandler.get_custom_pages_order",
-)
-def _get_custom_pages_order(client, p):
-    return _pages(client).get_custom_pages_order()
+async def update_custom_page(
+    *,
+    custom_page_id: CustomPageId,
+    custom_page: Annotated[
+        dict[str, Any], Field(description="Complete custom page definition.")
+    ],
+):
+    """Replace a custom page definition."""
+
+    def _run(client):
+        page = _pages(client).get_custom_page(custom_page_id)
+        _replace_raw(
+            page.get_definition(), _with_id(custom_page, custom_page_id)
+        ).save()
+        return page.get_definition().get_raw()
+
+    return await _execute(_run, write=True)
 
 
-@_register(
-    "update_custom_pages_order",
-    domain="custom_pages",
-    kind="write",
-    description="Set the display order of the custom pages; the list must contain every page ID.",
-    sdk="GovernAdminCustomPagesHandler.save_custom_pages_order",
-    params=(_p("order", "list", "Custom page IDs in display order.", True),),
-)
-def _update_custom_pages_order(client, p):
-    return _pages(client).save_custom_pages_order(list(p["order"]))
+async def delete_custom_page(*, custom_page_id: CustomPageId):
+    """Delete a custom page."""
+
+    def _run(client):
+        _pages(client).get_custom_page(custom_page_id).delete()
+        return {"deleted": custom_page_id}
+
+    return await _execute(_run, write=True)
+
+
+async def get_custom_pages_order():
+    """Get the display order of the custom pages as a list of IDs."""
+    return await _execute(lambda client: _pages(client).get_custom_pages_order())
+
+
+async def update_custom_pages_order(
+    *,
+    order: Annotated[list[Any], Field(description="Custom page IDs in display order.")],
+):
+    """Set the display order of the custom pages; the list must contain every page ID."""
+    return await _execute(
+        lambda client: _pages(client).save_custom_pages_order(list(order)), write=True
+    )
 
 
 # ---------------------------------------------------------------------------
 # time series
 # ---------------------------------------------------------------------------
 
-DATAPOINTS = _p(
-    "datapoints",
-    "list",
-    "Datapoints, each {timestamp: epoch milliseconds, value: number}.",
-)
-MIN_TIMESTAMP = _p("min_timestamp", "integer", "Lower bound, epoch milliseconds.")
-MAX_TIMESTAMP = _p("max_timestamp", "integer", "Upper bound, epoch milliseconds.")
-
-
-@_register(
-    "create_time_series",
-    domain="time_series",
-    kind="write",
-    description="Create a time series, optionally with initial datapoints; returns its ID.",
-    sdk="GovernClient.create_time_series",
-    params=(DATAPOINTS,),
-)
-def _create_time_series(client, p):
-    datapoints = list(p.get("datapoints") or [])
-    time_series = client.create_time_series(datapoints=datapoints)
-    return {"time_series_id": time_series.time_series_id, "datapoints": len(datapoints)}
-
-
-@_register(
-    "get_time_series_values",
-    domain="time_series",
-    kind="read",
-    description="Get the datapoints of a time series, optionally within a timestamp window.",
-    sdk="GovernTimeSeries.get_values",
-    params=(TIME_SERIES_ID, MIN_TIMESTAMP, MAX_TIMESTAMP),
-)
-def _get_time_series_values(client, p):
-    return client.get_time_series(p["time_series_id"]).get_values(
-        min_timestamp=p.get("min_timestamp"), max_timestamp=p.get("max_timestamp")
-    )
-
-
-@_register(
-    "push_time_series_values",
-    domain="time_series",
-    kind="write",
-    description="Push datapoints into a time series; upsert overwrites existing timestamps.",
-    sdk="GovernTimeSeries.push_values",
-    params=(
-        TIME_SERIES_ID,
-        _p("datapoints", "list", "Datapoints, each {timestamp, value}.", True),
-        _p("upsert", "boolean", "Overwrite existing timestamps (default false)."),
+Datapoints = Annotated[
+    list[Any] | None,
+    Field(
+        description="Datapoints, each {timestamp: epoch milliseconds, value: number}."
     ),
-)
-def _push_time_series_values(client, p):
-    datapoints = list(p["datapoints"])
-    client.get_time_series(p["time_series_id"]).push_values(
-        datapoints, upsert=p.get("upsert") is True
-    )
-    return {"time_series_id": p["time_series_id"], "pushed": len(datapoints)}
+]
+MinTimestamp = Annotated[
+    int | None, Field(description="Lower bound, epoch milliseconds.")
+]
+MaxTimestamp = Annotated[
+    int | None, Field(description="Upper bound, epoch milliseconds.")
+]
 
 
-@_register(
-    "delete_time_series_values",
-    domain="time_series",
-    kind="delete",
-    description="Delete datapoints of a time series within a window, or all of them without bounds.",
-    sdk="GovernTimeSeries.delete",
-    params=(TIME_SERIES_ID, MIN_TIMESTAMP, MAX_TIMESTAMP),
-)
-def _delete_time_series_values(client, p):
-    client.get_time_series(p["time_series_id"]).delete(
-        min_timestamp=p.get("min_timestamp"), max_timestamp=p.get("max_timestamp")
-    )
-    return {
-        "time_series_id": p["time_series_id"],
-        "deleted": True,
-        "min_timestamp": p.get("min_timestamp"),
-        "max_timestamp": p.get("max_timestamp"),
-    }
+async def create_time_series(*, datapoints: Datapoints = None):
+    """Create a time series, optionally with initial datapoints; returns its ID."""
+
+    def _run(client):
+        points = list(datapoints or [])
+        time_series = client.create_time_series(datapoints=points)
+        return {"time_series_id": time_series.time_series_id, "datapoints": len(points)}
+
+    return await _execute(_run, write=True)
+
+
+async def get_time_series_values(
+    *,
+    time_series_id: TimeSeriesId,
+    min_timestamp: MinTimestamp = None,
+    max_timestamp: MaxTimestamp = None,
+):
+    """Get the datapoints of a time series, optionally within a timestamp window."""
+
+    def _run(client):
+        return client.get_time_series(time_series_id).get_values(
+            min_timestamp=min_timestamp, max_timestamp=max_timestamp
+        )
+
+    return await _execute(_run)
+
+
+async def push_time_series_values(
+    *,
+    time_series_id: TimeSeriesId,
+    datapoints: Annotated[
+        list[Any], Field(description="Datapoints, each {timestamp, value}.")
+    ],
+    upsert: Annotated[
+        bool | None, Field(description="Overwrite existing timestamps (default false).")
+    ] = None,
+):
+    """Push datapoints into a time series; upsert overwrites existing timestamps."""
+
+    def _run(client):
+        points = list(datapoints)
+        client.get_time_series(time_series_id).push_values(
+            points, upsert=upsert is True
+        )
+        return {"time_series_id": time_series_id, "pushed": len(points)}
+
+    return await _execute(_run, write=True)
+
+
+class DeleteTimeSeriesArguments(OperationArguments):
+    time_series_id: PathSegment
+    min_timestamp: int | None = None
+    max_timestamp: int | None = None
+    delete_all: bool = False
+
+    @model_validator(mode="after")
+    def explicit_range(self):
+        unbounded = self.min_timestamp is None and self.max_timestamp is None
+        if unbounded != self.delete_all:
+            raise ValueError("Use a timestamp range or delete_all=true, not both")
+        if (
+            self.min_timestamp is not None
+            and self.max_timestamp is not None
+            and self.min_timestamp > self.max_timestamp
+        ):
+            raise ValueError("min_timestamp must not exceed max_timestamp")
+        return self
+
+
+async def delete_time_series_values(
+    *,
+    time_series_id: PathSegment,
+    min_timestamp: int | None = None,
+    max_timestamp: int | None = None,
+    delete_all: bool = False,
+):
+    """Delete datapoints of a time series within a window, or all of them without bounds."""
+
+    def _run(client):
+        client.get_time_series(time_series_id).delete(
+            min_timestamp=min_timestamp, max_timestamp=max_timestamp
+        )
+        return {
+            "time_series_id": time_series_id,
+            "deleted": True,
+            "min_timestamp": min_timestamp,
+            "max_timestamp": max_timestamp,
+        }
+
+    return await _execute(_run, write=True)
 
 
 # ---------------------------------------------------------------------------
@@ -1520,126 +1566,117 @@ def _delete_time_series_values(client, p):
 # ---------------------------------------------------------------------------
 
 
-@_register(
-    "upload_file",
-    domain="files",
-    kind="write",
-    description="Upload a local file; attach the returned ID to an UPLOADED_FILE field afterwards.",
-    sdk="GovernClient.upload_file",
-    params=(
-        _p("file_path", "string", "Local path of the file to upload.", True),
-        _p(
-            "file_name",
-            "string",
-            "Name stored in Govern (default: the local file name).",
-        ),
-    ),
-)
-def _upload_file(client, p):
-    path = os.path.realpath(
-        os.path.expanduser(require_non_empty_string(p["file_path"], "file_path"))
-    )
-    if not os.path.isfile(path):
-        raise FileNotFoundError(f"File not found: {path}")
-    file_name = p.get("file_name") or os.path.basename(path)
-    with open(path, "rb") as handle:
-        uploaded = client.upload_file(file_name, handle)
-    return uploaded.get_description()
+async def upload_file(
+    *,
+    file_path: Annotated[
+        NonEmpty, Field(description="Local path of the file to upload.")
+    ],
+    file_name: Annotated[
+        str | None,
+        Field(description="Name stored in Govern (default: the local file name)."),
+    ] = None,
+):
+    """Upload a local file; attach the returned ID to an UPLOADED_FILE field afterwards."""
 
-
-@_register(
-    "get_uploaded_file",
-    domain="files",
-    kind="read",
-    description="Get the description (name, size, type) of an uploaded file.",
-    sdk="GovernUploadedFile.get_description",
-    params=(UPLOADED_FILE_ID,),
-)
-def _get_uploaded_file(client, p):
-    return client.get_uploaded_file(p["uploaded_file_id"]).get_description()
-
-
-@_register(
-    "download_uploaded_file",
-    domain="files",
-    kind="write",
-    description="Download an uploaded file to a local path; never overwrites unless overwrite is true.",
-    sdk="GovernUploadedFile.download",
-    params=(
-        UPLOADED_FILE_ID,
-        _p("output_path", "string", "Local destination path.", True),
-        _p("overwrite", "boolean", "Replace an existing destination file."),
-    ),
-)
-def _download_uploaded_file(client, p):
-    output_path = require_non_empty_string(p["output_path"], "output_path")
-    overwrite = bool(p.get("overwrite", False))
-    absolute_path = os.path.realpath(os.path.expanduser(output_path))
-    parent = os.path.dirname(absolute_path)
-    if not os.path.isdir(parent):
-        raise FileNotFoundError(f"Destination directory does not exist: {parent}")
-    if os.path.lexists(absolute_path) and not overwrite:
-        raise FileExistsError(
-            f"Destination already exists: {absolute_path}. Set overwrite=true to replace it."
+    def _run(client):
+        path = os.path.realpath(
+            os.path.expanduser(require_non_empty_string(file_path, "file_path"))
         )
-    uploaded = client.get_uploaded_file(p["uploaded_file_id"])
-    description = uploaded.get_description()
-    stream = uploaded.download()
-    temporary_path = None
-    digest = hashlib.sha256()
-    size = 0
-    try:
-        with tempfile.NamedTemporaryFile(
-            prefix=".govern-file-", suffix=".tmp", dir=parent, delete=False
-        ) as handle:
-            temporary_path = handle.name
-            while True:
-                # The raw stream keeps any gzip encoding unless asked to decode.
-                chunk = stream.read(_CHUNK_SIZE, decode_content=True)
-                if not chunk:
-                    break
-                handle.write(chunk)
-                digest.update(chunk)
-                size += len(chunk)
-        if os.path.lexists(absolute_path) and not overwrite:
+        if not os.path.isfile(path):
+            raise FileNotFoundError(f"File not found: {path}")
+        upload_name = file_name or os.path.basename(path)
+        with open(path, "rb") as handle:
+            uploaded = client.upload_file(upload_name, handle)
+        return uploaded.get_description()
+
+    return await _execute(_run, write=True)
+
+
+async def get_uploaded_file(*, uploaded_file_id: UploadedFileId):
+    """Get the description (name, size, type) of an uploaded file."""
+    return await _execute(
+        lambda client: client.get_uploaded_file(uploaded_file_id).get_description()
+    )
+
+
+async def download_uploaded_file(
+    *,
+    uploaded_file_id: UploadedFileId,
+    output_path: Annotated[NonEmpty, Field(description="Local destination path.")],
+    overwrite: Annotated[
+        bool | None, Field(description="Replace an existing destination file.")
+    ] = None,
+):
+    """Download an uploaded file to a local path; never overwrites unless overwrite is true."""
+
+    def _run(client):
+        destination = require_non_empty_string(output_path, "output_path")
+        replace_existing = bool(overwrite)
+        absolute_path = os.path.realpath(os.path.expanduser(destination))
+        parent = os.path.dirname(absolute_path)
+        if not os.path.isdir(parent):
+            raise FileNotFoundError(f"Destination directory does not exist: {parent}")
+        if os.path.lexists(absolute_path) and not replace_existing:
             raise FileExistsError(
                 f"Destination already exists: {absolute_path}. Set overwrite=true to replace it."
             )
-        if overwrite:
-            os.replace(temporary_path, absolute_path)
-        else:
-            os.link(temporary_path, absolute_path)
-            os.unlink(temporary_path)
+        uploaded = client.get_uploaded_file(uploaded_file_id)
+        description = uploaded.get_description()
+        stream = uploaded.download()
         temporary_path = None
-    finally:
-        close = getattr(stream, "close", None)
-        if close is not None:
-            close()
-        if temporary_path is not None:
-            try:
+        digest = hashlib.sha256()
+        size = 0
+        try:
+            with tempfile.NamedTemporaryFile(
+                prefix=".govern-file-", suffix=".tmp", dir=parent, delete=False
+            ) as handle:
+                temporary_path = handle.name
+                while True:
+                    # The raw stream keeps any gzip encoding unless asked to decode.
+                    chunk = stream.read(_CHUNK_SIZE, decode_content=True)
+                    if not chunk:
+                        break
+                    handle.write(chunk)
+                    digest.update(chunk)
+                    size += len(chunk)
+            if os.path.lexists(absolute_path) and not replace_existing:
+                raise FileExistsError(
+                    f"Destination already exists: {absolute_path}. Set overwrite=true to replace it."
+                )
+            if replace_existing:
+                os.replace(temporary_path, absolute_path)
+            else:
+                os.link(temporary_path, absolute_path)
                 os.unlink(temporary_path)
-            except FileNotFoundError:
-                pass
-    return {
-        "uploaded_file_id": p["uploaded_file_id"],
-        "output_path": absolute_path,
-        "size_bytes": size,
-        "sha256": digest.hexdigest(),
-        "description": description,
-    }
+            temporary_path = None
+        finally:
+            close = getattr(stream, "close", None)
+            if close is not None:
+                close()
+            if temporary_path is not None:
+                try:
+                    os.unlink(temporary_path)
+                except FileNotFoundError:
+                    pass
+        return {
+            "uploaded_file_id": uploaded_file_id,
+            "output_path": absolute_path,
+            "size_bytes": size,
+            "sha256": digest.hexdigest(),
+            "description": description,
+        }
+
+    return await _execute(_run, write=True)
 
 
-@_register(
-    "delete_uploaded_file",
-    domain="files",
-    kind="delete",
-    description="Delete an uploaded file.",
-    sdk="GovernUploadedFile.delete",
-    params=(UPLOADED_FILE_ID,),
-)
-def _delete_uploaded_file(client, p):
-    client.get_uploaded_file(p["uploaded_file_id"]).delete()
-    return {"deleted": p["uploaded_file_id"]}
+async def delete_uploaded_file(*, uploaded_file_id: UploadedFileId):
+    """Delete an uploaded file."""
+
+    def _run(client):
+        client.get_uploaded_file(uploaded_file_id).delete()
+        return {"deleted": uploaded_file_id}
+
+    return await _execute(_run, write=True)
 
 
 # ---------------------------------------------------------------------------
@@ -1647,181 +1684,171 @@ def _delete_uploaded_file(client, p):
 # ---------------------------------------------------------------------------
 
 
-@_register(
-    "list_users",
-    domain="users",
-    kind="read",
-    description="List Govern users; include_settings adds each user's full settings.",
-    sdk="GovernClient.list_users",
-    params=(_p("include_settings", "boolean", "Include full settings per user."),),
-)
-def _list_users(client, p):
-    return client.list_users(
-        as_objects=False, include_settings=bool(p.get("include_settings", False))
+async def list_users(
+    *,
+    include_settings: Annotated[
+        bool | None, Field(description="Include full settings per user.")
+    ] = None,
+):
+    """List basic directory entries; include_settings requires admin access."""
+
+    def _run(client):
+        if include_settings:
+            return client.list_users(as_objects=False, include_settings=True)
+        return [
+            {"login": user.login, "displayName": user.display_name}
+            for user in client.list_users_info()
+        ]
+
+    return await _execute(_run)
+
+
+async def get_user(*, login: Login):
+    """Get a user's settings (admin)."""
+    return await _execute(
+        lambda client: client.get_user(login).get_settings().get_raw()
     )
 
 
-@_register(
-    "get_user",
-    domain="users",
-    kind="read",
-    description="Get a user's settings (admin).",
-    sdk="GovernUser.get_settings",
-    params=(LOGIN,),
-)
-def _get_user(client, p):
-    return client.get_user(p["login"]).get_settings().get_raw()
-
-
-@_register(
-    "create_user",
-    domain="users",
-    kind="write",
-    description="Create a Govern user (admin).",
-    sdk="GovernClient.create_user",
-    params=(
-        LOGIN,
-        _p("password", "string", "Password; required for LOCAL users."),
-        _p("display_name", "string", "Display name."),
-        _p(
-            "source_type",
-            "string",
-            "LOCAL (default), LDAP, or another identity source.",
+async def create_user(
+    *,
+    login: Login,
+    password: Annotated[
+        str | None, Field(description="Password; required for LOCAL users.")
+    ] = None,
+    display_name: Annotated[str | None, Field(description="Display name.")] = None,
+    source_type: Annotated[
+        str | None,
+        Field(description="LOCAL (default), LDAP, or another identity source."),
+    ] = None,
+    groups: Annotated[list[Any] | None, Field(description="Group names.")] = None,
+    profile: Annotated[
+        str | None,
+        Field(
+            description="User profile. When omitted, the SDK sends DATA_SCIENTIST; the tool does not check it against the license."
         ),
-        _p("groups", "list", "Group names."),
-        _p(
-            "profile",
-            "string",
-            "User profile. When omitted, the SDK sends DATA_SCIENTIST; the tool does "
-            "not check it against the license.",
-        ),
-        _p("email", "string", "Email address."),
-    ),
-)
-def _create_user(client, p):
-    kwargs: dict[str, Any] = {}
-    for key in ("display_name", "source_type", "groups", "profile", "email"):
-        if p.get(key) is not None:
-            kwargs[key] = p[key]
-    user = client.create_user(p["login"], p.get("password"), **kwargs)
-    return user.get_settings().get_raw()
+    ] = None,
+    email: Annotated[str | None, Field(description="Email address.")] = None,
+):
+    """Create a Govern user (admin)."""
+
+    def _run(client):
+        options = {
+            "display_name": display_name,
+            "source_type": source_type,
+            "groups": groups,
+            "profile": profile,
+            "email": email,
+        }
+        kwargs = {key: value for key, value in options.items() if value is not None}
+        user = client.create_user(login, password, **kwargs)
+        return user.get_settings().get_raw()
+
+    return await _execute(_run, write=True)
 
 
-@_register(
-    "update_user",
-    domain="users",
-    kind="write",
-    description="Merge top-level keys (displayName, email, groups, enabled, userProfile, ...) into a user's settings.",
-    sdk="GovernUserSettings.save",
-    params=(LOGIN, _p("settings", "object", "Settings keys to set.", True)),
-)
-def _update_user(client, p):
-    user = client.get_user(p["login"])
-    settings = user.get_settings()
-    settings.get_raw().update(p["settings"])
-    settings.save()
-    return user.get_settings().get_raw()
+async def update_user(
+    *,
+    login: Login,
+    settings: Annotated[dict[str, Any], Field(description="Settings keys to set.")],
+):
+    """Merge top-level keys (displayName, email, groups, enabled, userProfile, ...) into a user's settings."""
+
+    def _run(client):
+        user = client.get_user(login)
+        user_settings = user.get_settings()
+        user_settings.get_raw().update(settings)
+        user_settings.save()
+        return user.get_settings().get_raw()
+
+    return await _execute(_run, write=True)
 
 
-@_register(
-    "delete_user",
-    domain="users",
-    kind="delete",
-    description="Delete a Govern user (admin).",
-    sdk="GovernUser.delete",
-    params=(
-        LOGIN,
-        _p("allow_self_deletion", "boolean", "Allow deleting the authenticated user."),
-    ),
-)
-def _delete_user(client, p):
-    client.get_user(p["login"]).delete(
-        allow_self_deletion=bool(p.get("allow_self_deletion", False))
-    )
-    return {"deleted": p["login"]}
+async def delete_user(
+    *,
+    login: Login,
+    allow_self_deletion: Annotated[
+        bool | None, Field(description="Allow deleting the authenticated user.")
+    ] = None,
+):
+    """Delete a Govern user (admin)."""
+
+    def _run(client):
+        client.get_user(login).delete(allow_self_deletion=bool(allow_self_deletion))
+        return {"deleted": login}
+
+    return await _execute(_run, write=True)
 
 
-@_register(
-    "get_own_user",
-    domain="users",
-    kind="read",
-    description="Get the settings of the authenticated user.",
-    sdk="GovernOwnUser.get_settings",
-)
-def _get_own_user(client, p):
-    return client.get_own_user().get_settings().get_raw()
+async def get_own_user():
+    """Get the settings of the authenticated user."""
+    return await _execute(lambda client: client.get_own_user().get_settings().get_raw())
 
 
-@_register(
-    "list_groups",
-    domain="users",
-    kind="read",
-    description="List Govern groups (admin).",
-    sdk="GovernClient.list_groups",
-)
-def _list_groups(client, p):
-    return client.list_groups()
+async def list_groups(
+    *,
+    include_settings: Annotated[
+        bool | None, Field(description="Include admin group definitions.")
+    ] = None,
+):
+    """List basic group directory entries; include_settings requires admin access."""
+
+    def _run(client):
+        if include_settings:
+            return client.list_groups()
+        return [{"name": group.name} for group in client.list_groups_info()]
+
+    return await _execute(_run)
 
 
-@_register(
-    "get_group",
-    domain="users",
-    kind="read",
-    description="Get a group definition (admin).",
-    sdk="GovernGroup.get_definition",
-    params=(GROUP_NAME,),
-)
-def _get_group(client, p):
-    return client.get_group(p["name"]).get_definition()
+async def get_group(*, name: GroupName):
+    """Get a group definition (admin)."""
+    return await _execute(lambda client: client.get_group(name).get_definition())
 
 
-@_register(
-    "create_group",
-    domain="users",
-    kind="write",
-    description="Create a Govern group (admin).",
-    sdk="GovernClient.create_group",
-    params=(
-        GROUP_NAME,
-        _p("description", "string", "Group description."),
-        _p("source_type", "string", "LOCAL (default) or LDAP."),
-    ),
-)
-def _create_group(client, p):
-    kwargs: dict[str, Any] = {}
-    for key in ("description", "source_type"):
-        if p.get(key) is not None:
-            kwargs[key] = p[key]
-    return client.create_group(p["name"], **kwargs).get_definition()
+async def create_group(
+    *,
+    name: GroupName,
+    description: Annotated[str | None, Field(description="Group description.")] = None,
+    source_type: Annotated[
+        str | None, Field(description="LOCAL (default) or LDAP.")
+    ] = None,
+):
+    """Create a Govern group (admin)."""
+
+    def _run(client):
+        options = {"description": description, "source_type": source_type}
+        kwargs = {key: value for key, value in options.items() if value is not None}
+        return client.create_group(name, **kwargs).get_definition()
+
+    return await _execute(_run, write=True)
 
 
-@_register(
-    "update_group",
-    domain="users",
-    kind="write",
-    description="Merge top-level keys (description, isGovernArchitect, ...) into a group definition.",
-    sdk="GovernGroup.set_definition",
-    params=(GROUP_NAME, _p("definition", "object", "Definition keys to set.", True)),
-)
-def _update_group(client, p):
-    group = client.get_group(p["name"])
-    definition = group.get_definition()
-    definition.update(p["definition"])
-    group.set_definition(definition)
-    return group.get_definition()
+async def update_group(
+    *,
+    name: GroupName,
+    definition: Annotated[dict[str, Any], Field(description="Definition keys to set.")],
+):
+    """Merge top-level keys (description, isGovernArchitect, ...) into a group definition."""
+
+    def _run(client):
+        group = client.get_group(name)
+        stored_definition = group.get_definition()
+        stored_definition.update(definition)
+        group.set_definition(stored_definition)
+        return group.get_definition()
+
+    return await _execute(_run, write=True)
 
 
-@_register(
-    "delete_group",
-    domain="users",
-    kind="delete",
-    description="Delete a Govern group (admin).",
-    sdk="GovernGroup.delete",
-    params=(GROUP_NAME,),
-)
-def _delete_group(client, p):
-    client.get_group(p["name"]).delete()
-    return {"deleted": p["name"]}
+async def delete_group(*, name: GroupName):
+    """Delete a Govern group (admin)."""
+
+    def _run(client):
+        client.get_group(name).delete()
+        return {"deleted": name}
+
+    return await _execute(_run, write=True)
 
 
 # ---------------------------------------------------------------------------
@@ -1829,64 +1856,11 @@ def _delete_group(client, p):
 # ---------------------------------------------------------------------------
 
 
-@_register(
-    "get_instance_info",
-    domain="instance",
-    kind="read",
-    description="Get the Govern node identity and version; confirms the URL targets a GOVERN node.",
-    sdk="GovernClient.get_instance_info",
-)
-def _get_instance_info(client, p):
-    return client.get_instance_info().raw
+async def get_instance_info():
+    """Get the Govern node identity and version; confirms the URL targets a GOVERN node."""
+    return await _execute(verified_govern_info)
 
 
-@_register(
-    "get_auth_info",
-    domain="instance",
-    kind="read",
-    description="Get the identity behind the configured API key.",
-    sdk="GovernClient.get_auth_info",
-)
-def _get_auth_info(client, p):
-    return client.get_auth_info()
-
-
-def operation_handler(spec: GovernOperation):
-    """Bind one SDK operation without accepting arbitrary methods or paths."""
-
-    async def execute(**params):
-        params = {
-            name: value.model_dump(exclude_unset=True)
-            if isinstance(value, BaseModel)
-            else value
-            for name, value in params.items()
-        }
-
-        def _run():
-            client = get_govern_client()
-            try:
-                return redact_sensitive_data(spec.run(client, params))
-            except DataikuException as err:
-                message = dataiku_message(err)
-                if len(message) > ERROR_MESSAGE_MAX_CHARS:
-                    message = message[:ERROR_MESSAGE_MAX_CHARS] + " [truncated]"
-            except JSONDecodeError:
-                # Govern answers a read of some missing objects, such as a role, with an empty body.
-                message = (
-                    "Govern returned an empty or non-JSON response. "
-                    "The object may not exist; if every call fails, check the instance URL."
-                )
-            except RequestException as err:
-                # A requests message can hold header values and the request URL, so only the type is shown.
-                message = (
-                    f"{type(err).__name__}, no usable response from Govern. "
-                    "Check the instance URL, the credential format and the network."
-                )
-            text = f"Govern request failed: {message}"
-            if spec.kind != "read":
-                text += "\nRe-read the affected object before retrying; the write may have reached Govern."
-            raise RuntimeError(text) from None
-
-        return await run_blocking(_run)
-
-    return execute
+async def get_auth_info():
+    """Get the identity behind the configured API key."""
+    return await _execute(lambda client: client.get_auth_info())

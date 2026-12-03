@@ -17,7 +17,6 @@
 from types import MappingProxyType
 from typing import Callable
 
-from .govern_schemas import govern_arguments
 from .models import Operation, arguments_for
 from .handlers import deployer, govern
 
@@ -144,49 +143,638 @@ _DEPLOYER_OPERATIONS = [
 ]
 
 
-def _govern_operation(name, spec):
-    arguments = govern_arguments(name, spec)
-    example = {}
-    for param in spec.params:
-        if param.required:
-            example[param.name] = {
-                "string": "discovered-" + param.name.replace("_", "-"),
-                "object": {},
-                "list": [],
-                "boolean": False,
-                "integer": 1,
-                "any": "value",
-            }[param.kind]
-    if name == "delete_time_series_values":
-        example["delete_all"] = True
-    if "status" in example and name in {
-        "update_signoff_status",
-        "add_signoff_feedback",
-        "update_signoff_feedback",
-        "add_signoff_approval",
-        "update_signoff_approval",
-    }:
-        example["status"] = "APPROVED"
-    if "users_container" in example:
-        example["users_container"] = {"type": "user", "login": "discovered-user"}
+def _govern(
+    operation_id: str,
+    handler: Callable,
+    example: dict,
+    *,
+    effect="read",
+    destructive=False,
+    result="Redacted Govern record or collection.",
+    arguments=None,
+):
     return Operation(
-        operation_id="govern." + name,
+        operation_id=operation_id,
         domain="govern",
-        description=spec.description,
-        effect="read" if spec.kind == "read" else "write",
+        description=handler.__doc__,
+        effect=effect,
+        destructive=destructive,
         allowed_instance_types=("govern",),
-        arguments=arguments,
-        handler=govern.operation_handler(spec),
+        arguments=arguments or arguments_for(handler),
+        handler=handler,
         transports=("stdio",),
-        requirements="Requires a compatible Govern release and a configured Govern profile with stdio credentials. Govern HTTP authentication is unsupported. Blueprint-specific definitions remain backend-defined; inspect current definitions before replacing them.",
-        response_contract="Public Govern SDK JSON with credential fields recursively redacted. Write and delete actions operate on Govern records, not DSS projects. Definition replacements require preserving unrelated fields; inspect and re-read after mutations. No retry on uncertain outcome.",
+        requirements="Requires a Govern profile with stdio credentials and permission for this operation.",
+        response_contract=result,
         example=example,
-        destructive=spec.kind != "read" and not name.startswith("create_"),
     )
 
 
 _GOVERN_OPERATIONS = [
-    _govern_operation(name, spec) for name, spec in govern.GOVERN_OPERATIONS.items()
+    _govern(
+        "govern.search_artifacts",
+        govern.search_artifacts,
+        {},
+        result="Count, has_more and a list of compact hits.",
+    ),
+    _govern(
+        "govern.get_artifact",
+        govern.get_artifact,
+        {"artifact_id": "discovered-artifact-id"},
+    ),
+    _govern(
+        "govern.create_artifact",
+        govern.create_artifact,
+        {
+            "blueprint_id": "discovered-blueprint-id",
+            "version_id": "discovered-version-id",
+            "name": "Review record",
+        },
+        effect="write",
+        arguments=govern.CreateArtifactArguments,
+    ),
+    _govern(
+        "govern.update_artifact",
+        govern.update_artifact,
+        {"artifact_id": "discovered-artifact-id", "definition": {}},
+        effect="write",
+        destructive=True,
+    ),
+    _govern(
+        "govern.update_artifact_fields",
+        govern.update_artifact_fields,
+        {
+            "artifact_id": "discovered-artifact-id",
+            "fields": {"discovered-field": "updated value"},
+        },
+        effect="write",
+        destructive=True,
+    ),
+    _govern(
+        "govern.set_artifact_step_status",
+        govern.set_artifact_step_status,
+        {
+            "artifact_id": "discovered-artifact",
+            "step_id": "discovered-step",
+            "status": "ONGOING",
+        },
+        effect="write",
+        destructive=True,
+        result="Persisted step state and matching runtime signoffs.",
+    ),
+    _govern(
+        "govern.delete_artifact",
+        govern.delete_artifact,
+        {"artifact_id": "discovered-artifact-id"},
+        effect="write",
+        destructive=True,
+        result="Deletion acknowledgement identifying the affected record or range.",
+    ),
+    _govern(
+        "govern.list_signoffs",
+        govern.list_signoffs,
+        {"artifact_id": "discovered-artifact-id"},
+    ),
+    _govern(
+        "govern.get_signoff",
+        govern.get_signoff,
+        {"artifact_id": "discovered-artifact-id", "step_id": "discovered-step-id"},
+    ),
+    _govern(
+        "govern.get_signoff_details",
+        govern.get_signoff_details,
+        {"artifact_id": "discovered-artifact-id", "step_id": "discovered-step-id"},
+    ),
+    _govern(
+        "govern.create_signoff",
+        govern.create_signoff,
+        {"artifact_id": "discovered-artifact-id", "step_id": "discovered-step-id"},
+        effect="write",
+    ),
+    _govern(
+        "govern.update_signoff_status",
+        govern.update_signoff_status,
+        {
+            "artifact_id": "discovered-artifact-id",
+            "step_id": "discovered-step-id",
+            "status": "APPROVED",
+        },
+        effect="write",
+        destructive=True,
+    ),
+    _govern(
+        "govern.list_signoff_feedbacks",
+        govern.list_signoff_feedbacks,
+        {"artifact_id": "discovered-artifact-id", "step_id": "discovered-step-id"},
+    ),
+    _govern(
+        "govern.get_signoff_feedback",
+        govern.get_signoff_feedback,
+        {
+            "artifact_id": "discovered-artifact-id",
+            "step_id": "discovered-step-id",
+            "feedback_id": "discovered-feedback-id",
+        },
+    ),
+    _govern(
+        "govern.add_signoff_feedback",
+        govern.add_signoff_feedback,
+        {
+            "artifact_id": "discovered-artifact-id",
+            "step_id": "discovered-step-id",
+            "group_id": "discovered-group-id",
+            "status": "APPROVED",
+        },
+        effect="write",
+    ),
+    _govern(
+        "govern.update_signoff_feedback",
+        govern.update_signoff_feedback,
+        {
+            "artifact_id": "discovered-artifact-id",
+            "step_id": "discovered-step-id",
+            "feedback_id": "discovered-feedback-id",
+            "status": "APPROVED",
+        },
+        effect="write",
+        destructive=True,
+    ),
+    _govern(
+        "govern.delete_signoff_feedback",
+        govern.delete_signoff_feedback,
+        {
+            "artifact_id": "discovered-artifact-id",
+            "step_id": "discovered-step-id",
+            "feedback_id": "discovered-feedback-id",
+        },
+        effect="write",
+        destructive=True,
+        result="Deletion acknowledgement identifying the affected record or range.",
+    ),
+    _govern(
+        "govern.delegate_signoff_feedback",
+        govern.delegate_signoff_feedback,
+        {
+            "artifact_id": "discovered-artifact-id",
+            "step_id": "discovered-step-id",
+            "group_id": "discovered-group-id",
+            "users_container": {"type": "user", "login": "discovered-user"},
+        },
+        effect="write",
+        destructive=True,
+    ),
+    _govern(
+        "govern.get_signoff_approval",
+        govern.get_signoff_approval,
+        {"artifact_id": "discovered-artifact-id", "step_id": "discovered-step-id"},
+    ),
+    _govern(
+        "govern.add_signoff_approval",
+        govern.add_signoff_approval,
+        {
+            "artifact_id": "discovered-artifact-id",
+            "step_id": "discovered-step-id",
+            "status": "APPROVED",
+        },
+        effect="write",
+        destructive=True,
+    ),
+    _govern(
+        "govern.update_signoff_approval",
+        govern.update_signoff_approval,
+        {
+            "artifact_id": "discovered-artifact-id",
+            "step_id": "discovered-step-id",
+            "status": "APPROVED",
+        },
+        effect="write",
+        destructive=True,
+    ),
+    _govern(
+        "govern.delete_signoff_approval",
+        govern.delete_signoff_approval,
+        {"artifact_id": "discovered-artifact-id", "step_id": "discovered-step-id"},
+        effect="write",
+        destructive=True,
+        result="Deletion acknowledgement identifying the affected record or range.",
+    ),
+    _govern(
+        "govern.delegate_signoff_approval",
+        govern.delegate_signoff_approval,
+        {
+            "artifact_id": "discovered-artifact-id",
+            "step_id": "discovered-step-id",
+            "users_container": {"type": "user", "login": "discovered-user"},
+        },
+        effect="write",
+        destructive=True,
+    ),
+    _govern(
+        "govern.get_signoff_recurrence",
+        govern.get_signoff_recurrence,
+        {"artifact_id": "discovered-artifact-id", "step_id": "discovered-step-id"},
+    ),
+    _govern(
+        "govern.update_signoff_recurrence",
+        govern.update_signoff_recurrence,
+        {
+            "artifact_id": "discovered-artifact-id",
+            "step_id": "discovered-step-id",
+            "configuration": {},
+        },
+        effect="write",
+        destructive=True,
+    ),
+    _govern("govern.list_blueprints", govern.list_blueprints, {}),
+    _govern(
+        "govern.get_blueprint",
+        govern.get_blueprint,
+        {"blueprint_id": "discovered-blueprint-id"},
+    ),
+    _govern(
+        "govern.list_blueprint_versions",
+        govern.list_blueprint_versions,
+        {"blueprint_id": "discovered-blueprint-id"},
+    ),
+    _govern(
+        "govern.get_blueprint_version",
+        govern.get_blueprint_version,
+        {
+            "blueprint_id": "discovered-blueprint-id",
+            "version_id": "discovered-version-id",
+        },
+        result="Blueprint version definition and trace.",
+    ),
+    _govern(
+        "govern.create_blueprint",
+        govern.create_blueprint,
+        {"new_identifier": "discovered-new-identifier", "blueprint": {}},
+        effect="write",
+    ),
+    _govern(
+        "govern.update_blueprint",
+        govern.update_blueprint,
+        {"blueprint_id": "discovered-blueprint-id", "blueprint": {}},
+        effect="write",
+        destructive=True,
+    ),
+    _govern(
+        "govern.delete_blueprint",
+        govern.delete_blueprint,
+        {"blueprint_id": "discovered-blueprint-id"},
+        effect="write",
+        destructive=True,
+        result="Deletion acknowledgement identifying the affected record or range.",
+    ),
+    _govern(
+        "govern.create_blueprint_version",
+        govern.create_blueprint_version,
+        {
+            "blueprint_id": "discovered-blueprint-id",
+            "new_identifier": "discovered-new-identifier",
+        },
+        effect="write",
+    ),
+    _govern(
+        "govern.update_blueprint_version",
+        govern.update_blueprint_version,
+        {
+            "blueprint_id": "discovered-blueprint-id",
+            "version_id": "discovered-version-id",
+            "definition": {},
+        },
+        effect="write",
+        destructive=True,
+    ),
+    _govern(
+        "govern.set_blueprint_version_status",
+        govern.set_blueprint_version_status,
+        {
+            "blueprint_id": "discovered-blueprint-id",
+            "version_id": "discovered-version-id",
+            "status": "ACTIVE",
+        },
+        effect="write",
+        destructive=True,
+    ),
+    _govern(
+        "govern.delete_blueprint_version",
+        govern.delete_blueprint_version,
+        {
+            "blueprint_id": "discovered-blueprint-id",
+            "version_id": "discovered-version-id",
+        },
+        effect="write",
+        destructive=True,
+        result="Deletion acknowledgement identifying the affected record or range.",
+    ),
+    _govern(
+        "govern.list_signoff_configurations",
+        govern.list_signoff_configurations,
+        {
+            "blueprint_id": "discovered-blueprint-id",
+            "version_id": "discovered-version-id",
+        },
+    ),
+    _govern(
+        "govern.get_signoff_configuration",
+        govern.get_signoff_configuration,
+        {
+            "blueprint_id": "discovered-blueprint-id",
+            "version_id": "discovered-version-id",
+            "step_id": "discovered-step-id",
+        },
+    ),
+    _govern(
+        "govern.create_signoff_configuration",
+        govern.create_signoff_configuration,
+        {
+            "blueprint_id": "discovered-blueprint-id",
+            "version_id": "discovered-version-id",
+            "step_id": "discovered-step-id",
+            "configuration": {},
+        },
+        effect="write",
+    ),
+    _govern(
+        "govern.update_signoff_configuration",
+        govern.update_signoff_configuration,
+        {
+            "blueprint_id": "discovered-blueprint-id",
+            "version_id": "discovered-version-id",
+            "step_id": "discovered-step-id",
+            "configuration": {},
+        },
+        effect="write",
+        destructive=True,
+    ),
+    _govern(
+        "govern.delete_signoff_configuration",
+        govern.delete_signoff_configuration,
+        {
+            "blueprint_id": "discovered-blueprint-id",
+            "version_id": "discovered-version-id",
+            "step_id": "discovered-step-id",
+        },
+        effect="write",
+        destructive=True,
+        result="Deletion acknowledgement identifying the affected record or range.",
+    ),
+    _govern("govern.list_roles", govern.list_roles, {}),
+    _govern("govern.get_role", govern.get_role, {"role_id": "discovered-role-id"}),
+    _govern(
+        "govern.create_role",
+        govern.create_role,
+        {
+            "new_identifier": "discovered-new-identifier",
+            "role": {
+                "label": "Review coordinator",
+                "description": "Coordinates reviews",
+            },
+        },
+        effect="write",
+    ),
+    _govern(
+        "govern.update_role",
+        govern.update_role,
+        {
+            "role_id": "discovered-role-id",
+            "role": {
+                "label": "Review coordinator",
+                "description": "Coordinates reviews",
+            },
+        },
+        effect="write",
+        destructive=True,
+    ),
+    _govern(
+        "govern.delete_role",
+        govern.delete_role,
+        {"role_id": "discovered-role-id"},
+        effect="write",
+        destructive=True,
+        result="Deletion acknowledgement identifying the affected record or range.",
+    ),
+    _govern("govern.list_role_assignments", govern.list_role_assignments, {}),
+    _govern(
+        "govern.get_role_assignments",
+        govern.get_role_assignments,
+        {"blueprint_id": "discovered-blueprint-id"},
+    ),
+    _govern(
+        "govern.create_role_assignments",
+        govern.create_role_assignments,
+        {"role_assignments": {}},
+        effect="write",
+    ),
+    _govern(
+        "govern.update_role_assignments",
+        govern.update_role_assignments,
+        {"blueprint_id": "discovered-blueprint-id", "role_assignments": {}},
+        effect="write",
+        destructive=True,
+    ),
+    _govern(
+        "govern.delete_role_assignments",
+        govern.delete_role_assignments,
+        {"blueprint_id": "discovered-blueprint-id"},
+        effect="write",
+        destructive=True,
+        result="Deletion acknowledgement identifying the affected record or range.",
+    ),
+    _govern(
+        "govern.get_default_blueprint_permissions",
+        govern.get_default_blueprint_permissions,
+        {},
+    ),
+    _govern(
+        "govern.update_default_blueprint_permissions",
+        govern.update_default_blueprint_permissions,
+        {"permissions": {}},
+        effect="write",
+        destructive=True,
+    ),
+    _govern("govern.list_blueprint_permissions", govern.list_blueprint_permissions, {}),
+    _govern(
+        "govern.get_blueprint_permissions",
+        govern.get_blueprint_permissions,
+        {"blueprint_id": "discovered-blueprint-id"},
+    ),
+    _govern(
+        "govern.create_blueprint_permissions",
+        govern.create_blueprint_permissions,
+        {"blueprint_permissions": {}},
+        effect="write",
+    ),
+    _govern(
+        "govern.update_blueprint_permissions",
+        govern.update_blueprint_permissions,
+        {"blueprint_id": "discovered-blueprint-id", "blueprint_permissions": {}},
+        effect="write",
+        destructive=True,
+    ),
+    _govern(
+        "govern.delete_blueprint_permissions",
+        govern.delete_blueprint_permissions,
+        {"blueprint_id": "discovered-blueprint-id"},
+        effect="write",
+        destructive=True,
+        result="Deletion acknowledgement identifying the affected record or range.",
+    ),
+    _govern("govern.list_custom_pages", govern.list_custom_pages, {}),
+    _govern(
+        "govern.get_custom_page",
+        govern.get_custom_page,
+        {"custom_page_id": "discovered-custom-page-id"},
+    ),
+    _govern(
+        "govern.get_custom_page_definition",
+        govern.get_custom_page_definition,
+        {"custom_page_id": "discovered-custom-page-id"},
+    ),
+    _govern(
+        "govern.create_custom_page",
+        govern.create_custom_page,
+        {"new_identifier": "discovered-new-identifier", "custom_page": {}},
+        effect="write",
+    ),
+    _govern(
+        "govern.update_custom_page",
+        govern.update_custom_page,
+        {"custom_page_id": "discovered-custom-page-id", "custom_page": {}},
+        effect="write",
+        destructive=True,
+    ),
+    _govern(
+        "govern.delete_custom_page",
+        govern.delete_custom_page,
+        {"custom_page_id": "discovered-custom-page-id"},
+        effect="write",
+        destructive=True,
+        result="Deletion acknowledgement identifying the affected record or range.",
+    ),
+    _govern("govern.get_custom_pages_order", govern.get_custom_pages_order, {}),
+    _govern(
+        "govern.update_custom_pages_order",
+        govern.update_custom_pages_order,
+        {"order": ["discovered-first-page", "discovered-second-page"]},
+        effect="write",
+        destructive=True,
+    ),
+    _govern(
+        "govern.create_time_series",
+        govern.create_time_series,
+        {},
+        effect="write",
+        result="Created time_series_id and datapoint count.",
+    ),
+    _govern(
+        "govern.get_time_series_values",
+        govern.get_time_series_values,
+        {"time_series_id": "discovered-time-series-id"},
+    ),
+    _govern(
+        "govern.push_time_series_values",
+        govern.push_time_series_values,
+        {
+            "time_series_id": "discovered-time-series-id",
+            "datapoints": [{"timestamp": 1000, "value": 1}],
+        },
+        effect="write",
+        destructive=True,
+    ),
+    _govern(
+        "govern.delete_time_series_values",
+        govern.delete_time_series_values,
+        {
+            "time_series_id": "discovered-time-series-id",
+            "min_timestamp": 1000,
+            "max_timestamp": 2000,
+        },
+        effect="write",
+        destructive=True,
+        result="Deletion acknowledgement identifying the affected record or range.",
+        arguments=govern.DeleteTimeSeriesArguments,
+    ),
+    _govern(
+        "govern.upload_file",
+        govern.upload_file,
+        {"file_path": "discovered-file-path"},
+        effect="write",
+        result="Uploaded file description including its ID.",
+    ),
+    _govern(
+        "govern.get_uploaded_file",
+        govern.get_uploaded_file,
+        {"uploaded_file_id": "discovered-uploaded-file-id"},
+    ),
+    _govern(
+        "govern.download_uploaded_file",
+        govern.download_uploaded_file,
+        {
+            "uploaded_file_id": "discovered-uploaded-file-id",
+            "output_path": "discovered-output-path",
+        },
+        effect="write",
+        destructive=True,
+        result="Local output path, size_bytes, sha256, uploaded_file_id and file description.",
+    ),
+    _govern(
+        "govern.delete_uploaded_file",
+        govern.delete_uploaded_file,
+        {"uploaded_file_id": "discovered-uploaded-file-id"},
+        effect="write",
+        destructive=True,
+        result="Deletion acknowledgement identifying the affected record or range.",
+    ),
+    _govern("govern.list_users", govern.list_users, {}),
+    _govern("govern.get_user", govern.get_user, {"login": "discovered-login"}),
+    _govern(
+        "govern.create_user",
+        govern.create_user,
+        {"login": "discovered-login"},
+        effect="write",
+    ),
+    _govern(
+        "govern.update_user",
+        govern.update_user,
+        {"login": "discovered-login", "settings": {}},
+        effect="write",
+        destructive=True,
+    ),
+    _govern(
+        "govern.delete_user",
+        govern.delete_user,
+        {"login": "discovered-login"},
+        effect="write",
+        destructive=True,
+        result="Deletion acknowledgement identifying the affected record or range.",
+    ),
+    _govern("govern.get_own_user", govern.get_own_user, {}),
+    _govern("govern.list_groups", govern.list_groups, {}),
+    _govern("govern.get_group", govern.get_group, {"name": "discovered-name"}),
+    _govern(
+        "govern.create_group",
+        govern.create_group,
+        {"name": "discovered-name"},
+        effect="write",
+    ),
+    _govern(
+        "govern.update_group",
+        govern.update_group,
+        {"name": "discovered-name", "definition": {}},
+        effect="write",
+        destructive=True,
+    ),
+    _govern(
+        "govern.delete_group",
+        govern.delete_group,
+        {"name": "discovered-name"},
+        effect="write",
+        destructive=True,
+        result="Deletion acknowledgement identifying the affected record or range.",
+    ),
+    _govern("govern.get_instance_info", govern.get_instance_info, {}),
+    _govern("govern.get_auth_info", govern.get_auth_info, {}),
 ]
 
 

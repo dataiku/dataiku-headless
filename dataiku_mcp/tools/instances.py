@@ -23,6 +23,7 @@ from fastmcp import Context
 from pydantic import Field
 
 from ..auth import get_dss_client, get_govern_client
+from ..operations.handlers.govern import govern_error_text, verified_govern_info
 from ..config import request, stdio
 from ..executors import run_blocking
 from ..instance_policy import INSTANCE_MANAGEMENT_POLICY, SUPPORTED_DSS_INSTANCE_TYPES
@@ -138,21 +139,20 @@ async def get_current_instance(ctx: Context) -> str:
         current_instance["connection_status"] = "unsupported_authentication"
         return compact_json(omit_empty(current_instance))
     current_instance["connection_status"] = "failed"
+    is_govern = current_instance["instance_type"] == "govern"
     try:
-        version = await run_blocking(
+        info = await run_blocking(
             lambda: (
-                (
-                    get_govern_client()
-                    if current_instance["instance_type"] == "govern"
-                    else get_dss_client()
-                )
-                .get_instance_info()
-                .raw.get("dssVersion")
-                or ""
+                verified_govern_info(get_govern_client())
+                if is_govern
+                else get_dss_client().get_instance_info().raw
             )
         )
+        version = info.get("dssVersion") or ""
     except Exception as exc:
-        current_instance["error"] = safe_error_text(exc)
+        current_instance["error"] = (
+            govern_error_text(exc) if is_govern else safe_error_text(exc)
+        )
     else:
         current_instance["connection_status"] = "connected"
         current_instance["dataiku_version"] = version

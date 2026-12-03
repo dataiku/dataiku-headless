@@ -74,6 +74,7 @@ def test_govern_setup_tests_the_govern_client(monkeypatch):
         return SimpleNamespace(
             _session=SimpleNamespace(request=lambda *a, **k: None, close=lambda: None),
             get_auth_info=lambda: {},
+            get_instance_info=lambda: SimpleNamespace(raw={"nodeType": "GOVERN"}),
         )
 
     monkeypatch.setattr(setup_server.dataikuapi, "GovernClient", create)
@@ -92,3 +93,60 @@ def test_govern_setup_tests_the_govern_client(monkeypatch):
         }
     )
     assert captured == ["govern"]
+
+
+@pytest.mark.parametrize("node_type", ["DESIGN", None])
+def test_setup_rejects_non_govern_identity(monkeypatch, node_type):
+    client = SimpleNamespace(
+        _session=SimpleNamespace(request=lambda *args: None, close=lambda: None),
+        get_auth_info=lambda: {},
+        get_instance_info=lambda: SimpleNamespace(raw={"nodeType": node_type}),
+    )
+    monkeypatch.setattr(
+        setup_server.dataikuapi, "GovernClient", lambda *args, **kwargs: client
+    )
+    with pytest.raises(ValueError, match="did not report a GOVERN node"):
+        setup_server._test_connection(
+            {
+                "url": "https://example.com",
+                "api_key": "placeholder",
+                "api_ticket": None,
+                "instance_type": "govern",
+                "no_check_certificate": False,
+            }
+        )
+
+
+def test_govern_setup_and_status_hide_credential_diagnostics(monkeypatch):
+    import asyncio
+    import json
+    from requests.exceptions import InvalidHeader
+    from dataiku_mcp.tools import instances
+
+    def fail():
+        raise InvalidHeader(SECRET)
+
+    client = SimpleNamespace(
+        _session=SimpleNamespace(request=lambda *args: None, close=lambda: None),
+        get_auth_info=fail,
+        get_instance_info=fail,
+    )
+    monkeypatch.setattr(
+        setup_server.dataikuapi, "GovernClient", lambda *args, **kwargs: client
+    )
+    with pytest.raises(ValueError) as error:
+        setup_server._test_connection(
+            {
+                "url": "https://example.com",
+                "api_key": "placeholder",
+                "api_ticket": None,
+                "instance_type": "govern",
+                "no_check_certificate": False,
+            }
+        )
+    assert SECRET not in str(error.value)
+    monkeypatch.setattr(request, "get_pinned_instance", lambda: _instance("govern"))
+    monkeypatch.setattr(instances, "get_govern_client", lambda: client)
+    status = json.loads(asyncio.run(instances.get_current_instance(None)))
+    assert status["connection_status"] == "failed"
+    assert SECRET not in status["error"]

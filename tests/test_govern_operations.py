@@ -36,6 +36,7 @@ from tests.test_operations import _call, _http_setup
 SECRET = "do-not-return-this-secret"
 
 EXPECTED_GOVERN_IDS = {
+    "set_artifact_step_status",
     "list_signoff_configurations",
     "get_signoff_recurrence",
     "list_users",
@@ -168,17 +169,30 @@ def test_all_govern_operations_are_stdio_only():
     )
 
 
+@pytest.mark.parametrize(
+    ("field_id", "stored_value", "display_value"),
+    [
+        (
+            "evidence",
+            "https://review-user@example.org/report",
+            "https://__DATAIKU_REDACTED__@example.org/report",
+        ),
+        ("token", 2400, "__DATAIKU_REDACTED__"),
+    ],
+)
 def test_govern_artifact_field_merge_uses_real_sdk_and_preserves_definition(
     monkeypatch,
+    field_id,
+    stored_value,
+    display_value,
 ):
     monkeypatch.setattr(stdio, "_current_instance", _instance("govern"))
     client = dataikuapi.GovernClient("https://govern.example", api_key="placeholder")
     state = {
         "id": "ar.example",
         "name": "Artifact",
-        "fields": {"old": {"value": 1}},
+        "fields": {field_id: stored_value},
         "workflow": {"state": "preserved"},
-        "password": SECRET,
     }
     calls = []
     owner_thread = threading.get_ident()
@@ -189,10 +203,45 @@ def test_govern_artifact_field_merge_uses_real_sdk_and_preserves_definition(
         if method == "PUT":
             state.clear()
             state.update(copy.deepcopy(kwargs["body"]))
+        if path == "/instance-info":
+            return {"nodeType": "GOVERN"}
         return {"artifact": copy.deepcopy(state)}
 
     monkeypatch.setattr(client, "_perform_json", perform)
     monkeypatch.setattr(govern, "get_govern_client", lambda: client)
+    read = asyncio.run(
+        _call(
+            "run_read_operation",
+            operation_id="govern.get_artifact",
+            arguments={"artifact_id": "ar.example"},
+        )
+    )
+    definition = read["result"]
+    assert definition["fields"][field_id] == display_value
+    definition["name"] = "Edited"
+
+    async def replace_from_read():
+        async with Client(mcp) as session:
+            return await session.call_tool(
+                "run_write_operation",
+                {
+                    "operation_id": "govern.update_artifact",
+                    "arguments": {
+                        "artifact_id": "ar.example",
+                        "definition": definition,
+                    },
+                },
+                raise_on_error=False,
+            )
+
+    rejected = asyncio.run(replace_from_read())
+    assert rejected.is_error
+    assert "redacted result placeholders" in rejected.content[0].text
+    assert [(method, path) for method, path, _ in calls] == [
+        ("GET", "/artifact/ar.example")
+    ]
+    calls.clear()
+    state["password"] = SECRET
     result = asyncio.run(
         _call(
             "run_write_operation",
@@ -200,11 +249,13 @@ def test_govern_artifact_field_merge_uses_real_sdk_and_preserves_definition(
             arguments={"artifact_id": "ar.example", "fields": {"new": {"value": 0}}},
         )
     )
-    assert state["fields"] == {"old": {"value": 1}, "new": {"value": 0}}
+    assert state["fields"] == {field_id: stored_value, "new": {"value": 0}}
     assert state["workflow"] == {"state": "preserved"}
     assert state["password"] == SECRET
     assert SECRET not in json.dumps(result)
+    assert result["result"]["fields"][field_id] == display_value
     assert [(method, path) for method, path, _ in calls] == [
+        ("GET", "/instance-info"),
         ("GET", "/artifact/ar.example"),
         ("PUT", "/artifact/ar.example"),
         ("GET", "/artifact/ar.example"),
@@ -277,7 +328,8 @@ def test_govern_decision_defaults_do_not_send_notifications(monkeypatch):
         govern,
         "get_govern_client",
         lambda: SimpleNamespace(
-            get_artifact=lambda _: SimpleNamespace(get_signoff=lambda _: signoff)
+            get_instance_info=lambda: SimpleNamespace(raw={"nodeType": "GOVERN"}),
+            get_artifact=lambda _: SimpleNamespace(get_signoff=lambda _: signoff),
         ),
     )
     asyncio.run(
@@ -313,7 +365,10 @@ def test_govern_time_series_destructive_intent_and_upsert_default(monkeypatch):
     monkeypatch.setattr(
         govern,
         "get_govern_client",
-        lambda: SimpleNamespace(get_time_series=lambda _: series),
+        lambda: SimpleNamespace(
+            get_instance_info=lambda: SimpleNamespace(raw={"nodeType": "GOVERN"}),
+            get_time_series=lambda _: series,
+        ),
     )
     asyncio.run(
         _call(
@@ -331,8 +386,8 @@ def test_govern_time_series_destructive_intent_and_upsert_default(monkeypatch):
 def test_search_returns_all_operations_without_increasing_tool_catalog(monkeypatch):
     monkeypatch.setattr(stdio, "_current_instance", _instance("govern"))
     found = asyncio.run(_call("search_operations", domain="govern"))
-    assert found["total"] == 86
-    assert len({item["operation_id"] for item in found["operations"]}) == 86
+    assert found["total"] == 87
+    assert len({item["operation_id"] for item in found["operations"]}) == 87
 
 
 def _govern_failure(monkeypatch, client, operation_id, arguments, tool):
@@ -352,7 +407,7 @@ def _govern_failure(monkeypatch, client, operation_id, arguments, tool):
     return asyncio.run(run())
 
 
-def test_govern_read_failure_returns_server_message_without_retry(monkeypatch):
+def test_govern_not_found_reports_reason_without_echoing_id_or_retrying(monkeypatch):
     calls = []
 
     def fail():
@@ -368,15 +423,44 @@ def test_govern_read_failure_returns_server_message_without_retry(monkeypatch):
         {},
         "run_read_operation",
     )
-    assert "Govern request failed: Artifact not found: ar.16" in text
+    assert "Govern could not find the requested object" in text
+    assert "ar.16" not in text
     assert "NotFoundException" not in text
     assert "Re-read" not in text
     assert len(calls) == 1
 
 
-def test_govern_long_failure_message_is_truncated(monkeypatch):
+@pytest.mark.parametrize(
+    ("detail", "expected"),
+    [
+        (
+            "The sign-off must be waiting for feedback",
+            "The sign-off must be waiting for feedback",
+        ),
+        (
+            f"A sign-off already exists for id {SECRET}",
+            "A sign-off already exists. Read the existing sign-off for this step.",
+        ),
+        (
+            f"This blueprint version has existing artifacts attached to it: {SECRET}",
+            "This blueprint version has attached artifacts. Saving it requires a decision about migrating them.",
+        ),
+        (
+            f"The sign-off must be waiting for feedback: {SECRET}",
+            "Govern could not complete the request. Check the object, permissions and workflow state.",
+        ),
+    ],
+)
+def test_govern_validation_refusals_expose_only_the_known_reason(detail, expected):
+    error = DataikuException(
+        f"com.dataiku.gh.core.services.validation.errors.ValidationException: {detail}"
+    )
+    assert govern.govern_error_text(error) == expected
+
+
+def test_govern_backend_failure_hides_sensitive_message(monkeypatch):
     def fail():
-        raise DataikuException("x" * (govern.ERROR_MESSAGE_MAX_CHARS + 500))
+        raise DataikuException(f"Backend diagnostic: {SECRET}")
 
     text = _govern_failure(
         monkeypatch,
@@ -385,8 +469,8 @@ def test_govern_long_failure_message_is_truncated(monkeypatch):
         {},
         "run_read_operation",
     )
-    assert "x" * govern.ERROR_MESSAGE_MAX_CHARS + " [truncated]" in text
-    assert "x" * (govern.ERROR_MESSAGE_MAX_CHARS + 1) not in text
+    assert SECRET not in text
+    assert "Backend diagnostic" not in text
 
 
 def test_govern_write_failure_asks_to_reread(monkeypatch):
@@ -399,12 +483,15 @@ def test_govern_write_failure_asks_to_reread(monkeypatch):
 
     text = _govern_failure(
         monkeypatch,
-        SimpleNamespace(get_artifact=lambda artifact_id: Artifact()),
+        SimpleNamespace(
+            get_instance_info=lambda: SimpleNamespace(raw={"nodeType": "GOVERN"}),
+            get_artifact=lambda artifact_id: Artifact(),
+        ),
         "govern.delete_artifact",
         {"artifact_id": "ar.1"},
         "run_write_operation",
     )
-    assert "Govern request failed: Artifact is locked" in text
+    assert "Govern could not complete the request" in text
     assert "Re-read the affected object before retrying" in text
 
 
@@ -415,7 +502,10 @@ def test_govern_transport_failure_hides_the_requests_message(monkeypatch):
 
     text = _govern_failure(
         monkeypatch,
-        SimpleNamespace(get_artifact=lambda artifact_id: Artifact()),
+        SimpleNamespace(
+            get_instance_info=lambda: SimpleNamespace(raw={"nodeType": "GOVERN"}),
+            get_artifact=lambda artifact_id: Artifact(),
+        ),
         "govern.delete_artifact",
         {"artifact_id": "ar.1"},
         "run_write_operation",
@@ -475,3 +565,164 @@ def test_govern_adapter_uses_only_public_sdk_methods():
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
             assert not node.func.attr.startswith("_perform")
             assert node.func.attr not in {"request", "urlopen"}
+
+
+def test_govern_write_checks_match_catalog_effects(monkeypatch):
+    async def capture_execution_mode(operation, *, write=False):
+        return write
+
+    monkeypatch.setattr(govern, "_execute", capture_execution_mode)
+
+    async def check_catalog():
+        for op in OPERATIONS.values():
+            if op.domain == "govern":
+                write = await op.handler(**op.validate(op.example))
+                assert write == (op.effect == "write"), op.operation_id
+
+    asyncio.run(check_catalog())
+
+
+def test_wrong_node_refuses_write_before_artifact_lookup(monkeypatch):
+    client = SimpleNamespace(
+        get_instance_info=lambda: SimpleNamespace(raw={"nodeType": "DESIGN"})
+    )
+    text = _govern_failure(
+        monkeypatch,
+        client,
+        "govern.delete_artifact",
+        {"artifact_id": "ar.test"},
+        "run_write_operation",
+    )
+    assert "did not report a GOVERN node" in text
+    assert "may have reached" not in text
+
+
+def test_create_artifact_example_reaches_sdk(monkeypatch):
+    operation = OPERATIONS["govern.create_artifact"]
+    calls = []
+
+    def create(definition):
+        calls.append(definition)
+        return SimpleNamespace(
+            get_definition=lambda: SimpleNamespace(get_raw=lambda: definition)
+        )
+
+    client = SimpleNamespace(
+        get_instance_info=lambda: SimpleNamespace(raw={"nodeType": "GOVERN"}),
+        create_artifact=create,
+    )
+    monkeypatch.setattr(govern, "get_govern_client", lambda: client)
+    with pytest.raises(ValueError):
+        operation.validate({})
+    args = operation.validate(operation.example)
+    assert asyncio.run(operation.handler(**args))["name"] == args["name"]
+    assert len(calls) == 1
+
+
+def test_scoped_step_updates_only_selected_step_and_reports_signoff(monkeypatch):
+    client = dataikuapi.GovernClient("https://govern.example", api_key="placeholder")
+    state = {
+        "workflow": {
+            "steps": {
+                "review": {"status": "NOT_STARTED"},
+                "later": {"status": "NOT_STARTED"},
+            }
+        },
+        "fields": {"evidence": 5},
+    }
+
+    def perform(method, path, **kwargs):
+        if path == "/instance-info":
+            return {"nodeType": "GOVERN"}
+        if path.endswith("/signoffs"):
+            return [{"signoffId": {"stepId": "review"}, "status": "NOT_STARTED"}]
+        assert path == "/artifact/ar.test"
+        if method == "PUT":
+            state.update(copy.deepcopy(kwargs["body"]))
+        return {"artifact": copy.deepcopy(state)}
+
+    monkeypatch.setattr(client, "_perform_json", perform)
+    monkeypatch.setattr(govern, "get_govern_client", lambda: client)
+    op = OPERATIONS["govern.set_artifact_step_status"]
+    args = {"artifact_id": "ar.test", "step_id": "review", "status": "ONGOING"}
+    result = asyncio.run(op.handler(**op.validate(args)))
+    assert result["step"]["status"] == "ONGOING"
+    assert result["signoffs"][0]["signoffId"]["stepId"] == "review"
+    assert state["fields"] == {"evidence": 5}
+    assert state["workflow"]["steps"]["later"]["status"] == "NOT_STARTED"
+    with pytest.raises(ValueError, match="does not exist"):
+        asyncio.run(op.handler(**op.validate({**args, "step_id": "missing"})))
+
+
+def test_search_workflow_projection_is_compact(monkeypatch):
+    raw = {
+        "artifact": {
+            "id": "ar.test",
+            "workflow": {"steps": {"review": {"status": "ONGOING"}}},
+        },
+        "signoffs": [
+            {
+                "signoffId": {"stepId": "review"},
+                "status": "NOT_STARTED",
+                "configuration": {"extra": True},
+            }
+        ],
+        "uiArtifactDetails": {"dataikuLink": "https://design.example/projects/example"},
+        "blueprintVersion": {"large": True},
+    }
+    hit = SimpleNamespace(get_raw=lambda: raw)
+    batch = SimpleNamespace(get_response_hits=lambda: [hit])
+    search = SimpleNamespace(fetch_next_batch=lambda **kwargs: batch)
+    monkeypatch.setattr(
+        govern,
+        "get_govern_client",
+        lambda: SimpleNamespace(new_artifact_search_request=lambda query: search),
+    )
+    op = OPERATIONS["govern.search_artifacts"]
+    assert asyncio.run(op.handler())["hits"] == [{"id": "ar.test"}]
+    assert asyncio.run(op.handler(include_workflow=True))["hits"] == [
+        {
+            "id": "ar.test",
+            "steps": {"review": "ONGOING"},
+            "signoffs": [{"step_id": "review", "status": "NOT_STARTED"}],
+            "dataiku_link": "https://design.example/projects/example",
+        }
+    ]
+
+
+def test_directory_reads_use_public_directory_endpoints(monkeypatch):
+    client = dataikuapi.GovernClient("https://govern.example", api_key="placeholder")
+    records = {
+        "/users": [{"login": "reviewer", "displayName": "Reviewer"}],
+        "/groups": [{"name": "reviewers"}],
+    }
+    monkeypatch.setattr(client, "_perform_json", lambda method, path: records[path])
+    monkeypatch.setattr(govern, "get_govern_client", lambda: client)
+    for op, path in (("list_users", "/users"), ("list_groups", "/groups")):
+        assert asyncio.run(OPERATIONS["govern." + op].handler()) == records[path]
+
+
+def test_designer_read_uses_admin_version_definition(monkeypatch):
+    client = dataikuapi.GovernClient("https://govern.example", api_key="placeholder")
+
+    def perform(method, path):
+        assert path == "/admin/blueprint/bp.test/version/bv.draft"
+        return {
+            "blueprintVersion": {"logicalHookList": ["unchanged"]},
+            "blueprintVersionTrace": {"status": "DRAFT"},
+        }
+
+    monkeypatch.setattr(client, "_perform_json", perform)
+    monkeypatch.setattr(govern, "get_govern_client", lambda: client)
+    op = OPERATIONS["govern.get_blueprint_version"]
+    result = asyncio.run(
+        op.handler(
+            **op.validate(
+                {"blueprint_id": "bp.test", "version_id": "bv.draft", "for_edit": True}
+            )
+        )
+    )
+    assert result == {
+        "definition": {"logicalHookList": ["unchanged"]},
+        "trace": {"status": "DRAFT"},
+    }

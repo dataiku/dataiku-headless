@@ -100,7 +100,11 @@ def test_instance_tools_report_configured_type(monkeypatch, instance_type):
     unsupported = instance_type == "agent-management"
     assert client.info_calls == (0 if unsupported else 1)
     assert json.loads(current)["connection_status"] == (
-        "unsupported" if unsupported else "connected"
+        "unsupported"
+        if unsupported
+        else "failed"
+        if instance_type == "govern"
+        else "connected"
     )
     if unsupported:
         assert "dataiku_version" not in json.loads(current)

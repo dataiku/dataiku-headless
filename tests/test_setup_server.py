@@ -539,6 +539,10 @@ def test_connection_probe_uses_correct_sdk_credential_and_bounded_request(
                 close=lambda: closed.append(True),
             )
 
+        def get_instance_info(self):
+            self._session.request("GET", "/instance-info")
+            return SimpleNamespace(raw={"nodeType": "GOVERN"})
+
         def get_auth_info(self):
             self._session.request("GET", "/auth/info")
 
@@ -561,7 +565,7 @@ def test_connection_probe_uses_correct_sdk_credential_and_bounded_request(
         observed["api_key" if credential == "api_key" else "internal_ticket"]
         == "credential"
     )
-    assert calls == [{"timeout": 15}]
+    assert calls == [{"timeout": 15}] * (2 if instance_type == "govern" else 1)
     assert closed == [True]
 
 
