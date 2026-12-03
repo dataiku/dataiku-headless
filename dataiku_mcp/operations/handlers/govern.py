@@ -47,6 +47,7 @@ from pydantic import (
 from ...auth import get_govern_client
 from ...executors import run_blocking
 from ..models import OperationArguments
+from dataiku_mcp.utils.licensing import summarize_licensing_status
 from dataiku_mcp.utils.redaction import redact_sensitive_data
 from dataiku_mcp.utils.validation import require_non_empty_string, require_path_segment
 
@@ -104,7 +105,15 @@ def govern_error_text(exc: Exception) -> str:
         ):
             if message in _GOVERN_VALIDATION_REFUSALS:
                 return message
-            # These server messages end with an object ID. Keep only the reason.
+            # These server messages include object or step IDs. Keep only the reason.
+            if message.startswith(
+                'You cannot set steps as finished if the corresponding final approval is mandatory but its status is not "Approved". Unvalidated Step Ids : '
+            ):
+                return "A mandatory sign-off must be approved before its workflow step can be marked finished."
+            if message.startswith(
+                'You cannot have newly skipped steps if the corresponding final approval is mandatory but its status is not "Approved". Unvalidated Step Ids : '
+            ):
+                return "A mandatory sign-off must be approved before its workflow step can be marked skipped."
             if message.startswith("A sign-off already exists for id "):
                 return "A sign-off already exists. Read the existing sign-off for this step."
             if message.startswith(
@@ -162,7 +171,10 @@ ArtifactId = Annotated[
     PathSegment, Field(description="Artifact ID, for example ar.42.")
 ]
 StepId = Annotated[
-    PathSegment, Field(description="Workflow step ID that carries the signoff.")
+    PathSegment,
+    Field(
+        description="Step ID from the blueprint version workflow or artifact workflow.steps."
+    ),
 ]
 BlueprintId = Annotated[
     PathSegment,
@@ -187,7 +199,7 @@ GroupName = Annotated[PathSegment, Field(description="Group name.")]
 NewIdentifier = Annotated[
     PathSegment,
     Field(
-        description="Bare identifier for the new object; the server adds the type prefix."
+        description="New identifier using letters, digits, underscores or hyphens. Govern adds the type prefix."
     ),
 ]
 DelegateUser = Annotated[
@@ -291,11 +303,14 @@ async def search_artifacts(
     field_filters: Annotated[
         list[Any] | None,
         Field(
-            description="Field conditions, each {condition_type: EQUALS|CONTAINS|START_WITH|END_WITH, condition, field_id, negate, case_sensitive}; no field_id filters on the name."
+            description="Field conditions, each {condition_type: EQUALS|CONTAINS|START_WITH|END_WITH, condition, field_id, negate, case_sensitive}; omit field_id for a global match across name and field values."
         ),
     ] = None,
     archived: Annotated[
-        bool | None, Field(description="true includes archived artifacts.")
+        bool | None,
+        Field(
+            description="Filter by archived status: true for archived, false for unarchived. Omit to send no archived-status filter."
+        ),
     ] = None,
     sort: Annotated[
         dict[str, Any] | None,
@@ -506,7 +521,7 @@ async def update_artifact(
     definition: Annotated[
         dict[str, Any],
         Field(
-            description="Complete artifact definition with all values required for replacement."
+            description="Edit the complete result of get_artifact, retaining its fields and workflow. For a rename or field edit use update_artifact_fields."
         ),
     ],
 ):
@@ -524,7 +539,10 @@ async def update_artifact_fields(
     *,
     artifact_id: ArtifactId,
     fields: Annotated[
-        dict[str, Any], Field(description="Field values to set, keyed by field ID.")
+        dict[str, Any],
+        Field(
+            description="Map of stored field IDs to values. Read the blueprint fieldDefinitions for types and listConfig. A list replaces that field's list. For a rename alone pass {}."
+        ),
     ],
     name: Annotated[str | None, Field(description="New artifact name.")] = None,
 ):
@@ -643,7 +661,7 @@ async def update_signoff_status(
     users_to_notify: Annotated[
         list[Any] | None,
         Field(
-            description="Users to email, each {userLogin, groupId}; omitted or [] sends no notifications."
+            description="Feedback recipients: {userLogin, groupId}. Approval recipients: {userLogin}. Omitted or [] sends no notifications."
         ),
     ] = None,
     reload_conf_for_reset: Annotated[
@@ -873,7 +891,10 @@ async def update_signoff_recurrence(
     artifact_id: ArtifactId,
     step_id: StepId,
     configuration: Annotated[
-        dict[str, Any], Field(description="Complete recurrence configuration.")
+        dict[str, Any],
+        Field(
+            description="Edit the result of get_signoff_recurrence: activated, days, weeks, months, years, reloadConf. An active schedule needs a positive interval."
+        ),
     ],
 ):
     """Replace the recurrence configuration of a signoff: {activated, days, weeks, months, years, reloadConf}."""
@@ -952,7 +973,12 @@ async def get_blueprint_version(
 async def create_blueprint(
     *,
     new_identifier: NewIdentifier,
-    blueprint: Annotated[dict[str, Any], Field(description="Blueprint metadata.")],
+    blueprint: Annotated[
+        dict[str, Any],
+        Field(
+            description="New metadata: name, icon, color and optional backgroundColor; omit id."
+        ),
+    ],
 ):
     """Create a blueprint (designer). The body holds name, icon, color and backgroundColor, no id."""
 
@@ -968,7 +994,10 @@ async def update_blueprint(
     *,
     blueprint_id: BlueprintId,
     blueprint: Annotated[
-        dict[str, Any], Field(description="Complete blueprint metadata.")
+        dict[str, Any],
+        Field(
+            description="Edit the full metadata from get_blueprint, retaining the icon and colors when renaming."
+        ),
     ],
 ):
     """Replace the blueprint metadata (name, icon, colors); versions are edited separately."""
@@ -1025,7 +1054,7 @@ async def update_blueprint_version(
     definition: Annotated[
         dict[str, Any],
         Field(
-            description="The definition object of get_blueprint_version (not the whole result), edited."
+            description="Read get_blueprint_version with for_edit=true. Edit result.definition, retaining IDs and unrelated fields, workflow, UI, actions and hooks. Use the blueprint skill guide for nested layout examples."
         ),
     ],
     danger_zone_accepted: Annotated[
@@ -1115,7 +1144,10 @@ async def create_signoff_configuration(
     version_id: VersionId,
     step_id: StepId,
     configuration: Annotated[
-        dict[str, Any], Field(description="Signoff configuration without an id.")
+        dict[str, Any],
+        Field(
+            description="Gate for this step: title, description, mandatory, feedbackUsersGroups, approvers and optional recurrenceConfiguration. Omit id on create."
+        ),
     ],
 ):
     """Create a review gate on a workflow step: {title, mandatory, feedbackUsersGroups, approvers, recurrenceConfiguration}, no id."""
@@ -1135,7 +1167,10 @@ async def update_signoff_configuration(
     version_id: VersionId,
     step_id: StepId,
     configuration: Annotated[
-        dict[str, Any], Field(description="Complete signoff configuration.")
+        dict[str, Any],
+        Field(
+            description="Edit the complete result of get_signoff_configuration for this version and step, preserving its ID, other participants and recurrence."
+        ),
     ],
 ):
     """Replace the signoff configuration of a workflow step."""
@@ -1207,7 +1242,12 @@ async def create_role(
 async def update_role(
     *,
     role_id: RoleId,
-    role: Annotated[dict[str, Any], Field(description="Complete role definition.")],
+    role: Annotated[
+        dict[str, Any],
+        Field(
+            description="Edit the full result of get_role, including label and description."
+        ),
+    ],
 ):
     """Replace a role definition."""
 
@@ -1268,7 +1308,10 @@ async def update_role_assignments(
     *,
     blueprint_id: BlueprintId,
     role_assignments: Annotated[
-        dict[str, Any], Field(description="Complete role assignments.")
+        dict[str, Any],
+        Field(
+            description="Edit the result of get_role_assignments. roleAssignmentsRules maps role IDs to lists of rules; retain unrelated entries and inheritance settings."
+        ),
     ],
 ):
     """Replace the role assignments of a blueprint; preserve the other roles' rules."""
@@ -1301,7 +1344,10 @@ async def get_default_blueprint_permissions():
 async def update_default_blueprint_permissions(
     *,
     permissions: Annotated[
-        dict[str, Any], Field(description="Complete default permissions.")
+        dict[str, Any],
+        Field(
+            description="Edit the complete result of get_default_blueprint_permissions. These defaults apply across blueprints that inherit permissions."
+        ),
     ],
 ):
     """Replace the default blueprint permissions."""
@@ -1340,10 +1386,13 @@ async def get_blueprint_permissions(*, blueprint_id: BlueprintId):
 async def create_blueprint_permissions(
     *,
     blueprint_permissions: Annotated[
-        dict[str, Any], Field(description="Permissions including blueprintId.")
+        dict[str, Any],
+        Field(
+            description="Start from get_default_blueprint_permissions, apply the intended overrides and set blueprintId. everyonePermissions and rolePermissions are top-level keys."
+        ),
     ],
 ):
-    """Create the permissions of a blueprint: {blueprintId, permissions}."""
+    """Create the permissions of a blueprint: {blueprintId, everyonePermissions, rolePermissions}."""
 
     def _run(client):
         permissions = _roles(client).create_blueprint_permissions(blueprint_permissions)
@@ -1356,7 +1405,10 @@ async def update_blueprint_permissions(
     *,
     blueprint_id: BlueprintId,
     blueprint_permissions: Annotated[
-        dict[str, Any], Field(description="Complete permissions.")
+        dict[str, Any],
+        Field(
+            description="Edit the full result of get_blueprint_permissions for this blueprint. Keep unrelated roles, field exceptions and permissions."
+        ),
     ],
 ):
     """Replace the permissions of a blueprint."""
@@ -1411,7 +1463,10 @@ async def create_custom_page(
     *,
     new_identifier: NewIdentifier,
     custom_page: Annotated[
-        dict[str, Any], Field(description="Custom page definition without an id.")
+        dict[str, Any],
+        Field(
+            description="Read get_custom_page_definition for a page of the same type. Omit id, set the requested name and visibility, and edit its type-specific settings."
+        ),
     ],
 ):
     """Create a custom page; copy the definition shape from an existing page of the same type."""
@@ -1427,7 +1482,10 @@ async def update_custom_page(
     *,
     custom_page_id: CustomPageId,
     custom_page: Annotated[
-        dict[str, Any], Field(description="Complete custom page definition.")
+        dict[str, Any],
+        Field(
+            description="Edit the complete designer result from get_custom_page_definition. Preserve the type, visibility and unrelated settings."
+        ),
     ],
 ):
     """Replace a custom page definition."""
@@ -1474,7 +1532,7 @@ async def update_custom_pages_order(
 Datapoints = Annotated[
     list[Any] | None,
     Field(
-        description="Datapoints, each {timestamp: epoch milliseconds, value: number}."
+        description="Datapoints, each {timestamp: epoch milliseconds, value: JSON value}."
     ),
 ]
 MinTimestamp = Annotated[
@@ -1516,7 +1574,10 @@ async def push_time_series_values(
     *,
     time_series_id: TimeSeriesId,
     datapoints: Annotated[
-        list[Any], Field(description="Datapoints, each {timestamp, value}.")
+        list[Any],
+        Field(
+            description="Datapoints, each {timestamp: epoch milliseconds, value: JSON value}."
+        ),
     ],
     upsert: Annotated[
         bool | None, Field(description="Overwrite existing timestamps (default false).")
@@ -1535,10 +1596,13 @@ async def push_time_series_values(
 
 
 class DeleteTimeSeriesArguments(OperationArguments):
-    time_series_id: PathSegment
-    min_timestamp: int | None = None
-    max_timestamp: int | None = None
-    delete_all: bool = False
+    time_series_id: TimeSeriesId
+    min_timestamp: MinTimestamp = None
+    max_timestamp: MaxTimestamp = None
+    delete_all: bool = Field(
+        default=False,
+        description="Supply at least one timestamp bound, or set delete_all=true with no bounds to clear all datapoints.",
+    )
 
     @model_validator(mode="after")
     def explicit_range(self):
@@ -1609,7 +1673,7 @@ async def upload_file(
 
 
 async def get_uploaded_file(*, uploaded_file_id: UploadedFileId):
-    """Get the description (name, size, type) of an uploaded file."""
+    """Get the stored file metadata, including its ID, name and type."""
     return await _execute(
         lambda client: client.get_uploaded_file(uploaded_file_id).get_description()
     )
@@ -1700,6 +1764,20 @@ async def delete_uploaded_file(*, uploaded_file_id: UploadedFileId):
 # ---------------------------------------------------------------------------
 
 
+async def get_licensing_status(
+    *,
+    include_profile_capabilities: Annotated[
+        bool, Field(description="Include capability flags for each licensed profile.")
+    ] = False,
+):
+    """Check Govern license validity and profile capacity before assigning a profile (admin)."""
+    return await _execute(
+        lambda client: summarize_licensing_status(
+            client.get_licensing_status(), include_profile_capabilities
+        )
+    )
+
+
 async def list_users(
     *,
     include_settings: Annotated[
@@ -1735,13 +1813,15 @@ async def create_user(
     display_name: Annotated[str | None, Field(description="Display name.")] = None,
     source_type: Annotated[
         str | None,
-        Field(description="LOCAL (default), LDAP, or another identity source."),
+        Field(
+            description="User source, e.g. LOCAL (default), LOCAL_NO_AUTH or LDAP; select a source configured on this instance."
+        ),
     ] = None,
     groups: Annotated[list[Any] | None, Field(description="Group names.")] = None,
     profile: Annotated[
         str | None,
         Field(
-            description="User profile. When omitted, the SDK sends DATA_SCIENTIST; the tool does not check it against the license."
+            description="Always pass an explicit profile from govern.get_licensing_status, e.g. GOVERNANCE_MANAGER for a reviewer. Omitting it sends the legacy SDK default DATA_SCIENTIST."
         ),
     ] = None,
     email: Annotated[str | None, Field(description="Email address.")] = None,
@@ -1766,7 +1846,12 @@ async def create_user(
 async def update_user(
     *,
     login: Login,
-    settings: Annotated[dict[str, Any], Field(description="Settings keys to set.")],
+    settings: Annotated[
+        dict[str, Any],
+        Field(
+            description="Top-level keys from get_user, e.g. displayName, email, groups, enabled, userProfile. Supplying groups replaces the full membership list."
+        ),
+    ],
 ):
     """Merge top-level keys (displayName, email, groups, enabled, userProfile, ...) into a user's settings."""
 
@@ -1797,7 +1882,7 @@ async def delete_user(
 
 
 async def get_own_user():
-    """Get the settings of the authenticated user."""
+    """Get settings for the authenticated Govern user. To identify a global API key acting as itself, use get_auth_info."""
     return await _execute(lambda client: client.get_own_user().get_settings().get_raw())
 
 
@@ -1843,7 +1928,12 @@ async def create_group(
 async def update_group(
     *,
     name: GroupName,
-    definition: Annotated[dict[str, Any], Field(description="Definition keys to set.")],
+    definition: Annotated[
+        dict[str, Any],
+        Field(
+            description="Top-level keys from get_group, e.g. description, admin or isGovernArchitect. Supply only the settings to change."
+        ),
+    ],
 ):
     """Merge top-level keys (description, isGovernArchitect, ...) into a group definition."""
 

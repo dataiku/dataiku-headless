@@ -169,11 +169,74 @@ def _govern(
     )
 
 
+_BLUEPRINT_EXAMPLE = {"name": "Review record", "icon": "assignment", "color": "#494eba"}
+
+_GATE_EXAMPLE = {
+    "title": "Release review",
+    "mandatory": True,
+    "feedbackUsersGroups": [
+        {
+            "id": "technical",
+            "title": "Technical review",
+            "users": [
+                {"usersContainer": {"type": "user", "login": "discovered-login"}}
+            ],
+        }
+    ],
+    "approvers": [
+        {"usersContainer": {"type": "role", "roleId": "discovered-approver-role-id"}}
+    ],
+}
+
+_ASSIGNMENTS_EXAMPLE = {
+    "blueprintId": "discovered-blueprint-id",
+    "roleAssignmentsRules": {
+        "discovered-role-id": [
+            {
+                "criteria": [],
+                "fieldIds": [],
+                "userContainers": [{"type": "group", "groupName": "discovered-group"}],
+            }
+        ]
+    },
+}
+
+_PERMISSIONS_EXAMPLE = {
+    "everyonePermissions": {
+        "artifactPermissionsItem": {
+            "read": False,
+            "write": False,
+            "create": False,
+            "delete": False,
+        },
+        "fieldsDefaultRead": False,
+        "fieldsDefaultWrite": False,
+    },
+    "rolePermissions": {
+        "discovered-reader-role-id": {
+            "artifactPermissionsItem": {"read": True},
+            "fieldsDefaultRead": True,
+        }
+    },
+}
+
+_CUSTOM_PAGE_EXAMPLE = {
+    "type": "custom-html",
+    "name": "Review resources",
+    "icon": "info",
+    "visible": False,
+    "htmlContent": "<p>Review resources</p>",
+}
+
+
 _GOVERN_OPERATIONS = [
     _govern(
         "govern.search_artifacts",
         govern.search_artifacts,
-        {},
+        {
+            "field_filters": [{"condition_type": "CONTAINS", "condition": "review"}],
+            "include_workflow": True,
+        },
         result="Count, has_more and a list of compact hits.",
     ),
     _govern(
@@ -195,7 +258,18 @@ _GOVERN_OPERATIONS = [
     _govern(
         "govern.update_artifact",
         govern.update_artifact,
-        {"artifact_id": "discovered-artifact-id", "definition": {}},
+        {
+            "artifact_id": "discovered-artifact-id",
+            "definition": {
+                "id": "discovered-artifact-id",
+                "blueprintVersionId": {
+                    "blueprintId": "discovered-blueprint-id",
+                    "versionId": "discovered-version-id",
+                },
+                "name": "Updated review record",
+                "fields": {},
+            },
+        },
         effect="write",
         destructive=True,
     ),
@@ -256,7 +330,7 @@ _GOVERN_OPERATIONS = [
         {
             "artifact_id": "discovered-artifact-id",
             "step_id": "discovered-step-id",
-            "status": "APPROVED",
+            "status": "WAITING_FOR_FEEDBACK",
         },
         effect="write",
         destructive=True,
@@ -379,7 +453,7 @@ _GOVERN_OPERATIONS = [
         {
             "artifact_id": "discovered-artifact-id",
             "step_id": "discovered-step-id",
-            "configuration": {},
+            "configuration": {"activated": True, "months": 3, "reloadConf": False},
         },
         effect="write",
         destructive=True,
@@ -407,13 +481,19 @@ _GOVERN_OPERATIONS = [
     _govern(
         "govern.create_blueprint",
         govern.create_blueprint,
-        {"new_identifier": "discovered-new-identifier", "blueprint": {}},
+        {
+            "new_identifier": "review_record",
+            "blueprint": _BLUEPRINT_EXAMPLE,
+        },
         effect="write",
     ),
     _govern(
         "govern.update_blueprint",
         govern.update_blueprint,
-        {"blueprint_id": "discovered-blueprint-id", "blueprint": {}},
+        {
+            "blueprint_id": "discovered-blueprint-id",
+            "blueprint": _BLUEPRINT_EXAMPLE,
+        },
         effect="write",
         destructive=True,
     ),
@@ -440,7 +520,23 @@ _GOVERN_OPERATIONS = [
         {
             "blueprint_id": "discovered-blueprint-id",
             "version_id": "discovered-version-id",
-            "definition": {},
+            "definition": {
+                "id": {
+                    "blueprintId": "discovered-blueprint-id",
+                    "versionId": "discovered-version-id",
+                },
+                "name": "Review template",
+                "instructions": "Record the review outcome.",
+                "fieldDefinitions": {
+                    "notes": {
+                        "label": "Notes",
+                        "sourceType": "STORE",
+                        "fieldType": "TEXT",
+                    }
+                },
+                "workflowDefinition": {"stepDefinitions": []},
+                "uiDefinition": {"views": {}, "uiStepDefinitions": {}},
+            },
         },
         effect="write",
         destructive=True,
@@ -491,7 +587,7 @@ _GOVERN_OPERATIONS = [
             "blueprint_id": "discovered-blueprint-id",
             "version_id": "discovered-version-id",
             "step_id": "discovered-step-id",
-            "configuration": {},
+            "configuration": _GATE_EXAMPLE,
         },
         effect="write",
     ),
@@ -502,7 +598,16 @@ _GOVERN_OPERATIONS = [
             "blueprint_id": "discovered-blueprint-id",
             "version_id": "discovered-version-id",
             "step_id": "discovered-step-id",
-            "configuration": {},
+            "configuration": {
+                **_GATE_EXAMPLE,
+                "id": {
+                    "blueprintVersionId": {
+                        "blueprintId": "discovered-blueprint-id",
+                        "versionId": "discovered-version-id",
+                    },
+                    "stepId": "discovered-step-id",
+                },
+            },
         },
         effect="write",
         destructive=True,
@@ -563,13 +668,16 @@ _GOVERN_OPERATIONS = [
     _govern(
         "govern.create_role_assignments",
         govern.create_role_assignments,
-        {"role_assignments": {}},
+        {"role_assignments": _ASSIGNMENTS_EXAMPLE},
         effect="write",
     ),
     _govern(
         "govern.update_role_assignments",
         govern.update_role_assignments,
-        {"blueprint_id": "discovered-blueprint-id", "role_assignments": {}},
+        {
+            "blueprint_id": "discovered-blueprint-id",
+            "role_assignments": _ASSIGNMENTS_EXAMPLE,
+        },
         effect="write",
         destructive=True,
     ),
@@ -589,7 +697,7 @@ _GOVERN_OPERATIONS = [
     _govern(
         "govern.update_default_blueprint_permissions",
         govern.update_default_blueprint_permissions,
-        {"permissions": {}},
+        {"permissions": _PERMISSIONS_EXAMPLE},
         effect="write",
         destructive=True,
     ),
@@ -602,13 +710,24 @@ _GOVERN_OPERATIONS = [
     _govern(
         "govern.create_blueprint_permissions",
         govern.create_blueprint_permissions,
-        {"blueprint_permissions": {}},
+        {
+            "blueprint_permissions": {
+                **_PERMISSIONS_EXAMPLE,
+                "blueprintId": "discovered-blueprint-id",
+            }
+        },
         effect="write",
     ),
     _govern(
         "govern.update_blueprint_permissions",
         govern.update_blueprint_permissions,
-        {"blueprint_id": "discovered-blueprint-id", "blueprint_permissions": {}},
+        {
+            "blueprint_id": "discovered-blueprint-id",
+            "blueprint_permissions": {
+                **_PERMISSIONS_EXAMPLE,
+                "blueprintId": "discovered-blueprint-id",
+            },
+        },
         effect="write",
         destructive=True,
     ),
@@ -634,13 +753,19 @@ _GOVERN_OPERATIONS = [
     _govern(
         "govern.create_custom_page",
         govern.create_custom_page,
-        {"new_identifier": "discovered-new-identifier", "custom_page": {}},
+        {
+            "new_identifier": "review_resources",
+            "custom_page": _CUSTOM_PAGE_EXAMPLE,
+        },
         effect="write",
     ),
     _govern(
         "govern.update_custom_page",
         govern.update_custom_page,
-        {"custom_page_id": "discovered-custom-page-id", "custom_page": {}},
+        {
+            "custom_page_id": "discovered-page-id",
+            "custom_page": _CUSTOM_PAGE_EXAMPLE,
+        },
         effect="write",
         destructive=True,
     ),
@@ -726,18 +851,32 @@ _GOVERN_OPERATIONS = [
         destructive=True,
         result="Deletion acknowledgement identifying the affected record or range.",
     ),
+    _govern(
+        "govern.get_licensing_status",
+        govern.get_licensing_status,
+        {},
+        result="License validity, expiration and profiles with profile IDs and capacity.",
+    ),
     _govern("govern.list_users", govern.list_users, {}),
     _govern("govern.get_user", govern.get_user, {"login": "discovered-login"}),
     _govern(
         "govern.create_user",
         govern.create_user,
-        {"login": "discovered-login"},
+        {
+            "login": "requested-login",
+            "source_type": "LDAP",
+            "profile": "GOVERNANCE_MANAGER",
+            "groups": [],
+        },
         effect="write",
     ),
     _govern(
         "govern.update_user",
         govern.update_user,
-        {"login": "discovered-login", "settings": {}},
+        {
+            "login": "discovered-login",
+            "settings": {"displayName": "Updated display name"},
+        },
         effect="write",
         destructive=True,
     ),
@@ -761,7 +900,7 @@ _GOVERN_OPERATIONS = [
     _govern(
         "govern.update_group",
         govern.update_group,
-        {"name": "discovered-name", "definition": {}},
+        {"name": "discovered-group", "definition": {"description": "Review team"}},
         effect="write",
         destructive=True,
     ),

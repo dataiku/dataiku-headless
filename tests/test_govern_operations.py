@@ -39,6 +39,7 @@ EXPECTED_GOVERN_IDS = {
     "set_artifact_step_status",
     "list_signoff_configurations",
     "get_signoff_recurrence",
+    "get_licensing_status",
     "list_users",
     "update_custom_pages_order",
     "get_time_series_values",
@@ -383,11 +384,57 @@ def test_govern_time_series_destructive_intent_and_upsert_default(monkeypatch):
     assert captured["upsert"] is False
 
 
+@pytest.mark.parametrize("include_capabilities", [False, True])
+def test_govern_licensing_returns_only_summary(monkeypatch, include_capabilities):
+    status = {
+        "base": {
+            "userProfiles": ["GOVERNANCE_MANAGER"],
+            "expiresOn": 0,
+            "licenseContent": SECRET,
+        },
+        "limits": {
+            "profileLimits": {
+                "GOVERNANCE_MANAGER": {
+                    "licensed": {"licensedLimit": 5, "mayAdmin": False},
+                    "directCount": 2,
+                }
+            }
+        },
+    }
+    monkeypatch.setattr(stdio, "_current_instance", _instance("govern"))
+    monkeypatch.setattr(
+        govern,
+        "get_govern_client",
+        lambda: SimpleNamespace(get_licensing_status=lambda: status),
+    )
+    result = asyncio.run(
+        _call(
+            "run_read_operation",
+            operation_id="govern.get_licensing_status",
+            arguments={"include_profile_capabilities": True}
+            if include_capabilities
+            else {},
+        )
+    )["result"]
+    (row,) = result["profiles"]
+    assert (row["profile"], row["licensed_limit"], row["direct_count"]) == (
+        "GOVERNANCE_MANAGER",
+        5,
+        2,
+    )
+    assert row.get("capabilities") == (
+        {"mayAdmin": False} if include_capabilities else None
+    )
+    assert SECRET not in json.dumps(result)
+
+
 def test_search_returns_all_operations_without_increasing_tool_catalog(monkeypatch):
     monkeypatch.setattr(stdio, "_current_instance", _instance("govern"))
     found = asyncio.run(_call("search_operations", domain="govern"))
-    assert found["total"] == 87
-    assert len({item["operation_id"] for item in found["operations"]}) == 87
+    assert found["total"] == len(EXPECTED_GOVERN_IDS)
+    assert len({item["operation_id"] for item in found["operations"]}) == len(
+        EXPECTED_GOVERN_IDS
+    )
 
 
 def _govern_failure(monkeypatch, client, operation_id, arguments, tool):
@@ -444,6 +491,14 @@ def test_govern_not_found_reports_reason_without_echoing_id_or_retrying(monkeypa
         (
             "The sign-off must not be past waiting for approval to delegate to a new user",
             "The sign-off must not be past waiting for approval to delegate to a new user",
+        ),
+        (
+            f'You cannot set steps as finished if the corresponding final approval is mandatory but its status is not "Approved". Unvalidated Step Ids : [{SECRET}]',
+            "A mandatory sign-off must be approved before its workflow step can be marked finished.",
+        ),
+        (
+            f'You cannot have newly skipped steps if the corresponding final approval is mandatory but its status is not "Approved". Unvalidated Step Ids : [{SECRET}]',
+            "A mandatory sign-off must be approved before its workflow step can be marked skipped.",
         ),
         (
             f"A sign-off already exists for id {SECRET}",
@@ -584,6 +639,33 @@ def test_govern_catalog_covers_expected_actions_without_new_mcp_tools():
         "mira" in op.operation_id or "MIRA" in op.description
         for op in OPERATIONS.values()
     )
+
+
+def test_describe_blueprint_permissions_uses_govern_record_shape(monkeypatch):
+    # Both a nested permissions wrapper and an empty object pass the outer
+    # dict validator, but neither teaches callers the Govern permission model.
+    monkeypatch.setattr(stdio, "_current_instance", _instance("govern"))
+    description = asyncio.run(
+        _call("describe_operation", operation_id="govern.create_blueprint_permissions")
+    )
+    record = description["example_arguments"]["blueprint_permissions"]
+    assert record["blueprintId"]
+    assert "artifactPermissionsItem" in record["everyonePermissions"]
+    assert record["rolePermissions"]
+    assert "permissions" not in record
+
+
+def test_describe_gate_distinguishes_feedback_groups_from_approvers(monkeypatch):
+    monkeypatch.setattr(stdio, "_current_instance", _instance("govern"))
+    description = asyncio.run(
+        _call("describe_operation", operation_id="govern.create_signoff_configuration")
+    )
+    gate = description["example_arguments"]["configuration"]
+    group = gate["feedbackUsersGroups"][0]
+    assert group["id"] and group["title"]
+    assert group["users"][0]["usersContainer"]["login"]
+    assert gate["approvers"][0]["usersContainer"]["roleId"]
+    assert "id" not in gate
 
 
 def test_govern_adapter_uses_only_public_sdk_methods():
