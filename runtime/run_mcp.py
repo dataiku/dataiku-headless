@@ -3,7 +3,7 @@
 # requires-python = ">=3.10"
 # dependencies = [
 #     "fastmcp==3.4.5",
-#     "dataiku-api-client==15.2.0",
+#     "dataiku-api-client==14.7.2",
 #     "pydantic==2.14.4",
 #     "python-dotenv==1.2.2",
 #     "requests==2.34.2",
