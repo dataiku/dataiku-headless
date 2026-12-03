@@ -43,7 +43,7 @@ plaintext. Use `--settings-path PATH` to select the file; otherwise, the server 
 Add multiple instances through the setup page or edit the file using
 [`.dataiku/stdio-config.json.example`](../.dataiku/stdio-config.json.example).
 Choose the instance type that matches the work you want to do: `design`,
-`automation`, or `deployer`. A local Deployer on a Design or Automation node
+`automation`, `deployer`, or `govern` (stdio). A local Deployer on a Design or Automation node
 requires a separate `deployer` profile for that URL.
 
 **Environment override.** To select an explicit target, including inside a Code

@@ -1,119 +1,84 @@
-# Govern supporting objects
+---
+name: govern-supporting-objects
+description: Manage Govern access, build custom pages, and attach files or time series to governed items.
+---
 
-Use the shared Govern operation registry described in [Govern](../govern.md). These operations use the
-Govern credentials and permissions. The identically named DSS user and group MCP
-tools target DSS and must not be used here.
+# Govern access, custom pages, and evidence
 
-## Roles, permissions, and identities
+## Users, roles, and permissions
 
-| Task | Operations |
+Users and groups identify people. A role describes a responsibility, such as
+reviewer, that a person can hold for one project and someone else can hold for
+another. Assignment rules determine who holds the role in context. Permissions
+determine what they may read or change. [Govern permissions](https://doc.dataiku.com/dss/latest/security/govern-permissions.html)
+
+| Question | Where to look |
 | --- | --- |
-| Roles | `list_roles`, `get_role`, `create_role`, `update_role`, `delete_role` |
-| Role assignments per blueprint | `list_role_assignments`, `get_role_assignments`, `create_role_assignments`, `update_role_assignments`, `delete_role_assignments` |
-| Blueprint permissions | `get_default_blueprint_permissions`, `update_default_blueprint_permissions`, `list_blueprint_permissions`, `get_blueprint_permissions`, `create_blueprint_permissions`, `update_blueprint_permissions`, `delete_blueprint_permissions` |
-| Users | `list_users`, `get_user`, `create_user`, `update_user`, `delete_user`, `get_own_user` |
-| Groups | `list_groups`, `get_group`, `create_group`, `update_group`, `delete_group` |
+| Which user or group can I select? | `list_users` and `list_groups` return basic directory entries. Use `include_settings: true` for admin details. |
+| Which rules assign roles across this blueprint? | `get_role_assignments` takes a **blueprint ID**. Inspect `roleAssignmentsRules[role_id]` for the rule's criteria, user containers, and field IDs. |
+| Which permissions apply to this blueprint? | Check `get_blueprint_permissions` and `get_default_blueprint_permissions`. Removing blueprint-specific permissions restores the defaults. |
+| Which assignment rules are specific to this one governed project? | Open the artifact's **Role assignments** page in Govern. The public Python SDK lacks artifact-level assignment methods and effective-role audits. |
 
-Read the existing definition before saving and re-read afterward. Role definitions
-and blueprint role assignments are separate resources. Updating one role's binding
-must preserve the other roles; `delete_role_assignments` removes every binding of
-the blueprint. For global permissions on Govern 15, use `isGovernArchitect`; the
-deprecated `mayManageGovern` key was removed. Discover existing permissions before
-changing them.
-
-Role bindings live in `roleAssignmentsRules[role_id]`, a list of rules with
-`criteria`, `userContainers`, and `fieldIds`. An unconditional binding has empty
-`criteria` and `fieldIds` lists and the selected user or group containers in
-`userContainers`. Inspect a matching rule and verify the saved membership; change
-one role's rules inside the full assignment definition, never replace the whole
-definition to change one role.
-
-`update_user` and `update_group` merge the given keys into the current settings or
-definition. `create_user` needs a `password` for LOCAL users; other keys are optional.
+To change one blueprint role binding, edit its entry in the complete assignment
+definition and preserve the other entries. `delete_role_assignments` removes
+every binding on that blueprint. For an unconditional rule, use empty
+`criteria` and `fieldIds` lists and identify the principals in `userContainers`.
+Check the saved rule. On Govern 15, the global architect permission is
+`isGovernArchitect` (formerly `mayManageGovern`). Use Govern directory
+operations for this node. Creating a LOCAL user requires a password. For account edits, `update_user` and
+`update_group` merge the supplied top-level settings.
 
 ## Custom pages
 
-- `list_custom_pages` and `get_custom_page` show pages as the authenticated user
-  sees them.
-- `get_custom_page_definition`, `create_custom_page`, `update_custom_page`,
-  `delete_custom_page`, `get_custom_pages_order`, and `update_custom_pages_order`
-  are designer operations.
+A custom page gives an audience a view across governed items. A review team might
+use one to see open signoffs alongside a chart of projects by workflow step.
 
-Custom pages can display artifact views or custom HTML. Discover the target
-release's page types from an existing page; built-in `standard-page` entries are not
-creatable custom pages. Preserve the page type and definition, and treat HTML and
-scripts as executable content. An external embed needs a browser-accessible URL and
-compatible authentication; a saved definition does not prove that the embedded page
-renders.
+Use `get_custom_page` to inspect the reader's view and `get_custom_page_definition`
+for the editable designer definition. Base a new page on a custom page of the
+same type. Built-in `standard-page` entries cannot be created as custom pages.
 
-### Govern 15 grid pages and charts
+Check the server version with `get_instance_info`. Govern 15.1 added
+`myTasks` for the viewer's signoff tasks and `page-shortcut` with a target
+`pageId`. Inspect the target definition for tile `showTitle` and page
+`description` settings. A grid's `actions` list can reference existing
+instance actions. [Govern release notes](https://doc.dataiku.com/dss/latest/release_notes/15.html)
 
-Prefer native grid pages for dashboards over Govern items. A `grid` page can contain
-multiple tabs with table, chart, HTML, and nested subgrid tiles. Copy the payload
-structure from a matching page read with `get_custom_page_definition` instead of
-guessing nested keys.
+A UI export stores pages under `entities.customPages`. For a new page, take
+the chosen definition and omit its ID. Keep the page hidden while validating
+it. For embedded content, verify that the viewer's browser can reach and
+authenticate to the external URL.
 
-Govern 15.1 adds a `myTasks` tile (the viewer's open tasks), a `page-shortcut` tile
-whose `pageId` links to another custom page, a `showTitle` flag on every tile, and
-a page `description`. Check the server version with `get_instance_info` before
-using them. A grid page's `actions` list shows buttons for instance actions that
-already exist; instance actions themselves are not in the catalog.
+### Build and verify a grid chart
 
-Build the chart's data settings before its appearance:
+First define the item filters, field projections, breakdowns,
+and measures. Then select the breakdown and measure in the chart. A table can
+fetch its own columns even when the chart is missing a projection. By default,
+only item IDs are projected. Subgrids inherit their parent's data settings
+unless overridden. A matrix needs two breakdown dimensions. Converting a
+standard chart to custom JavaScript is irreversible. Test the saved chart, filters, and drill-down on the page with real data.
+The designer can save a script that fails at runtime. [Custom page design](https://doc.dataiku.com/dss/latest/governance/custom-pages.html)
 
-1. Filter the intended items and add projections for the needed fields. By default,
-   only item IDs are projected. Table tiles fetch their own columns, so a working
-   table does not prove that a chart has the data it needs.
-2. Define breakdown dimensions and measures, then select that breakdown and measure
-   in the chart. A subgrid inherits its parent's data settings unless overridden.
-3. Use standard charts when they fit. Chart selections filter tables and charts
-   sharing the same data settings. Converting to a custom JavaScript or ECharts
-   chart cannot be reverted to the standard chart configuration.
-
-A standard chart is `{"type": "bar" | "line" | "pie" | "area", "breakdownId",
-"measureId"}`; several breakdown dimensions become one joined label (`a / b`).
-`matrix` takes a breakdown with exactly two dimensions. A stacked or grouped layout,
-two measures, or a custom style needs `{"type": "custom", "chartConfiguration"}`:
-JavaScript that the browser runs with a `context`. Call
-`registerBreakdowns(...ids)` first; `build(breakdownId, measureId, "tabular")`
-returns items `{name, value, drilldownValue}`, and `"multitabular"` returns rows
-`[dimension1, dimension2, ..., value]`. Draw with `chartInstance` (ECharts). To take
-part in selection, keep `drilldownValue` on each data item, call
-`drilldown.toggle` on click, and use `drilldown.isSelected` for display. A selection
-filters tables and charts that use other breakdowns; charts on the same breakdown
-only highlight it. Breakdown dimensions reference projection IDs; a workflow-step
-projection needs a `transformFunction` that returns the step ID. A field filter is
-`{"type": "field", "fieldId", "conditionType": "EQUALS", "condition"}`.
-Measures are `aggregation-count`, `-sum`, `-avg`, `-min`, `-max`, `-median`, `-std`,
-or `aggregation-custom` with a `customFunction` returning `initial`, `add`, and
-`remove`. A page exported from the Govern UI holds the page under
-`entities.customPages`; create it from that object without its `id`.
-
-Re-read the saved definition, then check the page with real data: displayed counts
-and measures, drill-down targets, and selection-panel behavior. A preview using
-sample data does not validate the real query, and the server saves a custom chart
-script without running it: its errors show only on the page. Create pages hidden
-while validating them, and make them visible when publication is part of the task. See
-[custom page design](https://doc.dataiku.com/dss/latest/governance/custom-pages.html)
-for the current tile, projection, aggregation, and chart options.
+| Part | What to check |
+| --- | --- |
+| Data | Dimensions refer to projection IDs. For workflow steps, the projection’s `transformFunction` must return the step ID. A field filter uses `fieldId`, `conditionType`, and `condition`. |
+| Measures | Use a built-in count, sum, average, min, max, median, or standard deviation when it fits. A custom aggregation supplies `initial`, `add`, and `remove`. |
+| Rendering | Register the breakdowns with `registerBreakdowns` before calling `build`. Use `tabular` for named values or `multitabular` for dimension columns, then draw with `chartInstance`. |
+| Selection | Retain each item's `drilldownValue` for `drilldown.toggle` and `drilldown.isSelected`. With shared data settings, selection highlights the same breakdown and filters other breakdowns. |
 
 ## Files and time series
 
-- `upload_file` with a local `file_path` returns the file description; retain its
-  `id`. `get_uploaded_file` reads the description, `download_uploaded_file` writes
-  the content to an explicit `output_path` and never overwrites unless `overwrite`
-  is true, `delete_uploaded_file` removes it.
-- Attach the returned file ID to the appropriate artifact field through
-  `update_artifact_fields`, then re-read the field. Uploading alone does not attach it.
-- `create_time_series` returns `time_series_id`; retain it. Use
-  `get_time_series_values`, `push_time_series_values`, and
-  `delete_time_series_values` afterward.
-- Datapoints contain `timestamp` in epoch **milliseconds** and `value`.
-  `push_time_series_values` with `upsert: true` (explicit overwrite intent; the default is false) overwrites existing
-  timestamps; choose the mode deliberately. Read the affected interval after a
-  write. `delete_time_series_values` removes values in its timestamp window, or all
-  values when neither bound is supplied; it does not delete the time-series object.
-  Verify boundary behavior before a range deletion: Govern 15.0.1 excludes both
-  endpoint timestamps from reads and deletes.
+Use a file when reviewers need a document, such as a validation report. Use a
+time series when they need to see how a measurement changes, such as a model
+metric across evaluations. [Govern field types](https://doc.dataiku.com/dss/latest/governance/blueprint-designer/blueprint-version-design.html)
 
-Deleting all time-series values requires delete_all=true; otherwise provide a timestamp range.
+- **Attach evidence.** Use `upload_file` with the local path. Put the returned
+  file ID in the artifact's upload field with `update_artifact_fields`, then
+  verify the reference. For a download, give `download_uploaded_file` an explicit
+  destination. Set `overwrite: true` only to replace an existing file.
+- **Record measurements.** `create_time_series` returns a `time_series_id`.
+  Supply datapoints to `push_time_series_values` with timestamps in epoch
+  milliseconds. Existing timestamps are preserved unless `upsert: true`.
+- **Remove measurements.** Pass a timestamp range to `delete_time_series_values`,
+  or explicitly set `delete_all: true` to clear the series. The series object
+  remains. Read the affected interval before and after deletion and check the
+  boundary timestamps on the target version. On Govern 15.0.1, both range endpoints were excluded from reads and deletions.

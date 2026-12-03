@@ -1,103 +1,75 @@
-# Govern blueprint authoring
+---
+name: govern-blueprints
+description: Choose and edit the template that defines how a category of items is governed.
+---
 
-Use the shared Govern operation registry described in [Govern](../govern.md). A blueprint stores identity
-and presentation metadata. Its versions hold fields, workflow, views, hooks, and
-actions. Blueprint design operations need blueprint designer rights on the API key.
+# Design a blueprint version
 
-## Inspect, fork, edit, publish
+A **blueprint** defines a category such as governed projects. A **blueprint
+version** is the template an item in that category follows. For example, a
+regulated project may need additional evidence fields and a legal review step.
+A separate version lets those projects follow that process while other projects
+use the standard template. [Blueprints and versions](https://doc.dataiku.com/dss/latest/governance/blueprint-designer/blueprint-designer.html)
 
-Inspect with `get_blueprint`, `list_blueprint_versions`, `get_blueprint_version`
-(definition plus trace), and `list_signoff_configurations`.
+Use `update_blueprint` for category metadata such as the name, icon, or colors.
+To create a blueprint, pass that metadata and a `new_identifier`. Govern derives
+the blueprint ID. List its versions before choosing one to fork.
 
-Prefer forking a suitable existing version when changing the structure, so the
-required system fields and behavior survive:
+## Edit a draft
 
-1. `create_blueprint_version` with `blueprint_id`, `new_identifier`, `name`, and
-   `origin_version_id`. The new version is DRAFT and invisible to users.
-2. `get_blueprint_version` and edit the returned `definition` locally, preserving
-   everything not requested.
-3. `update_blueprint_version` with the complete `definition`. Leave
-   `danger_zone_accepted` unset.
-4. `create_signoff_configuration` per gated step; see [Signoffs](./signoffs.md).
-5. `set_blueprint_version_status` to `ACTIVE` when activation is part of the task.
-   Check `trace.status` in the result.
+1. Find the blueprint with `list_blueprints`. Use `list_blueprint_versions` with
+   `include_drafts: true` to include versions visible to designers.
+2. When changing a structure already in use, fork a suitable version with
+   `create_blueprint_version`. Supply its ID as `origin_version_id` to carry the
+   existing fields, workflow, and views into the draft.
+3. Read `get_blueprint_version` with **`for_edit: true`**. The `trace` gives
+   status and lineage. Edit the `definition`, keep its blueprint and version IDs,
+   and save the complete, unredacted definition with `update_blueprint_version`.
+4. Read the draft back and check the affected field, step, or view. Configure any
+   [signoff gates](./signoffs.md) on the intended steps. If activation was
+   requested, use `set_blueprint_version_status` and verify `trace.status`.
 
-For a new blueprint, `create_blueprint` with `new_identifier` and a `blueprint`
-body holding `name`, `icon`, `color`, and `backgroundColor`, without an `id`. Do
-not assume a system version exists on a new blueprint or invent an origin ID.
-`update_blueprint` replaces that metadata only.
+Saving a version already used by artifacts requires `danger_zone_accepted: true`
+and migrates those artifacts. Removing or retyping a field can discard stored
+values. Get an explicit decision on that migration. Deleting a version requires
+it to be empty. Preserve existing artifacts when a version deletion is blocked.
 
-On a version used by artifacts, every save is blocked, even a change to an action
-or a view. With `danger_zone_accepted: true` the server saves and migrates those
-artifacts; data in removed or retyped fields is lost. A blocked save calls for a
-new version or an explicit decision covering that migration; do not retry with
-`danger_zone_accepted: true` on your own. Deleting a
-version (`delete_blueprint_version`) requires removing its artifacts first; do not
-cascade-delete them just to unblock a schema operation.
+## Check the part you changed
 
-## Definition structure
-
-| Key | Purpose and checks |
+| Change | What to verify |
 | --- | --- |
-| `id` | Preserve the `{blueprintId, versionId}` of the target version. |
-| `fieldDefinitions` | Dictionary keyed by field ID; inspect `fieldType`, `sourceType`, and list or required constraints. See [Artifacts](./artifacts.md). |
-| `workflowDefinition` | Contains ordered `stepDefinitions`; preserve stable step IDs referenced by signoffs and UI definitions. |
-| `uiDefinition` | Layout structure varies by release: inspect `views`, `uiStepDefinitions`, and the artifact page or tab configuration. Workflow and UI step IDs must match. |
-| `logicalHookList` | Pre-phase hooks for validation and computed fields before commit. |
-| `postLogicalHookList` | Govern 15 post-phase hooks for work after commit. Preserve both hook lists when editing unrelated settings. |
-| `actions` | Action definitions (`name`, `description`, `script`) keyed by action ID; a view component `{"type": "action", "actionId", "actionButtonLabel", "label"}` with a non-empty `label` shows the button. The script gets its context from `govern.core.artifact_action_handler.get_artifact_action_handler()` (`enrichedArtifact`, `params`, `client`) and sets `status` and `message`; the hook `get_handler()` fails in an action. |
+| Fields | Check `fieldDefinitions` and preserve IDs referenced by views or rules. |
+| Workflow | Keep step IDs consistent across `workflowDefinition`, views, and signoffs. A visibility condition can hide a step with a mandatory review. |
+| Layout | Follow the target version's `uiDefinition`. Verify that each affected tab or step resolves to a populated view and that the intended fields are editable. A saved definition can still render an empty page. |
 
-An accepted definition can still render an empty artifact page. Check that the
-configured artifact tabs or page and workflow steps resolve to nonempty views, and
-that editable fields appear in the intended views. Older definitions may use
-`artifactPageViewId`; Govern 15 definitions can use `tabs` and
-`artifactStructureTabIds` instead. The optional `customRightPanel` and
-`rightPanelTabIds` configure the selection panel independently. A custom tab can
-be shared by the artifact page and right panel; its ID and view remain shared.
-System tabs such as Workflow, Timeline, and Role assignments belong only on the
-artifact page. Preserve stable tab IDs used in navigation, and check both orders
-and separators. See [page structure](https://doc.dataiku.com/dss/latest/governance/blueprint-designer/blueprint-version-design.html#design-the-item-page-structure).
+### Layout compatibility
 
-Reuse components from an inspected definition rather than inventing UI keys.
-Govern 15 text components have separate display settings (Markdown or plain text)
-and editor settings (rich text, single-line, or multiline); configure these on the
-view component without changing the field's `TEXT` type. Govern 15.1 adds a
-`remove-reference` column to table views of reference fields; the upgrade adds it to
-existing views, so preserve it when saving. State separately whether layout was
-inspected in the UI or only checked structurally.
+Follow the structure already present in the version. Older layouts use
+`artifactPageViewId`. Tabbed layouts use `tabs` and `artifactStructureTabIds`,
+with a separate `rightPanelTabIds` order for a custom right panel. Keep shared
+custom tab IDs stable in both places. System tabs such as Timeline belong on
+the artifact page. Check the rendered page and panel when possible, and say
+when you verified only the saved structure.
 
-Required field constraints apply globally; hiding a required field does not make
-it optional. A hidden workflow step can bypass its mandatory signoff. Review view
-and step visibility conditions when they affect the requested approval behavior.
+On Govern 15, set Markdown display and rich-text or single-line editing on the
+view component while retaining the field's `TEXT` type. On 15.1+, preserve the
+`remove-reference` column when editing an existing reference-field table.
+Removing it changes what a user can do from that view.
 
-Field and workflow saves alone do not create review gates; use the signoff
-configuration operations in [Signoffs](./signoffs.md).
+### Edit a hook or action
 
-## Choose the hook phase
+Use pre-commit hooks in `logicalHookList` for validation and computed fields.
+Use `handler.artifactIdsToUpdate` to schedule related records’ update hooks.
+On Govern 15, put work that depends on a successful save in `postLogicalHookList`.
+Preserve both lists and verify any downstream effect before retrying.
 
-Hooks select lifecycle events (`CREATE`, `UPDATE`, `DELETE`) and when to run:
+For an action button, match its `actionId` to the action definition and give it
+a nonempty label. Its script gets context from `get_artifact_action_handler()`
+in `govern.core.artifact_action_handler` and reports `status` and `message`.
+Verify that the button runs. [Blueprint version design and editor samples](https://doc.dataiku.com/dss/latest/governance/blueprint-designer/blueprint-version-design.html)
 
-- Pre-phase hooks run before commit. Use them to validate changes or populate
-  computed fields. The operation can still fail afterward; keep external side
-  effects and API writes to other items out of these hooks. To schedule related
-  items' UPDATE hooks after commit, use `handler.artifactIdsToUpdate`.
-- Govern 15 post-phase hooks run after commit. Use them for work that requires
-  persisted state, such as an authorized notification or external synchronization.
-  They cannot validate or veto an action that has already committed. Check the
-  saved item and any downstream effect separately before retrying.
+## Capture a version
 
-Use the target release's [hook documentation and editor samples](https://doc.dataiku.com/dss/latest/governance/blueprint-designer/blueprint-version-design.html#set-rules-with-hooks)
-for the handler context. Older examples may emulate post-create work with threads
-and polling; use native post-phase hooks on Govern 15 when that is the intent.
-Treat scripts as executable changes, and verify execution as well as saved configuration.
-
-## Export and import boundary
-
-A local JSON snapshot can hold the full version definition, trace, and signoff
-configurations read above. Keep it outside the plugin and protect sensitive content.
-A definition alone is not a complete transferable blueprint package.
-
-The catalog has no blueprint version import operation, because the public SDK has
-none. For a cross-instance import or artifact-version migration, report the missing
-operation and use the Govern UI as the handoff. Do not claim that a JSON snapshot
-supplies import parity.
+For a snapshot, retain the version definition, trace, and step signoff
+configurations together. Protect the exported data. Cross-instance imports
+and artifact-version migration use the Govern UI.

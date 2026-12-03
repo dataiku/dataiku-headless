@@ -1,75 +1,71 @@
-# Govern artifacts
+---
+name: govern-artifacts
+description: Find a governed item, inspect its blueprint-defined fields, and update evidence or reviewers.
+---
 
-Use the shared Govern operation registry described in [Govern](../govern.md). Identifiers such as
-`blueprint_id`, `version_id`, and `artifact_id` come from discovery or the user.
+# Find and edit a governed item
 
-## Discover and inspect
+An artifact is the record people review in Govern. A project record can describe
+the business purpose and owners, while a model version can carry evidence and a
+review decision specific to that version. Choose the record at the level where
+the decision applies. [Items in Dataiku Govern](https://doc.dataiku.com/dss/latest/governance/types-govern-items.html)
 
-Blueprints and versions:
+## Find the right record
 
-- `list_blueprints` returns envelopes; the blueprint is nested under `blueprint`.
-- `list_blueprint_versions` with `blueprint_id` lists versions and their status.
-- `get_blueprint_version` with `blueprint_id` and `version_id` returns
-  `definition` (the schema, with `fieldDefinitions`) and `trace` (status, origin).
+Search for an existing artifact before creating one for a DSS asset. A Govern
+project can exist before it is linked to DSS. When governing a hierarchy, start
+with the parent. Hiding a parent also hides its children. Their records still exist.
 
-Artifacts:
+1. Use `search_artifacts` with a name or field filter. Set `include_workflow` to
+   `true` for step states, signoff statuses, and the linked Dataiku URL when
+   available. The default limit is 100 hits. If `has_more` is true, narrow the
+   search or raise `max_results` before reporting a complete inventory.
+2. Read the matching record with `get_artifact`. Use its `blueprintVersionId`
+   with `get_blueprint_version` to inspect the field definitions for this record.
+   On Govern 15, `creationRevision` and `lastModificationRevision` identify the
+   actor and timestamp for the first and latest changes. Use the UI timeline for intervening events.
 
-- `search_artifacts` with `blueprint_ids`, `blueprint_version_ids`, `artifact_ids`,
-  `field_filters`, `archived`, and `sort`. Each hit holds the artifact `id`,
-  `name`, `blueprintVersionId`, and `status`; call `get_artifact` for its fields
-  and workflow. The result carries `count` and `has_more`; when `has_more` is true,
-  raise `max_results` or narrow the filters before calling the inventory complete.
-  A field filter is `{"condition_type": "CONTAINS", "condition": "churn"}` for the
-  name, or adds `field_id` for one field.
-- `get_artifact` with `artifact_id` returns the full definition: `name`, `fields`,
-  `workflow`, and `blueprintVersionId`.
-
-For an existing artifact, inspect its own blueprint version; another version of
-the same blueprint can have different fields.
-
-Govern 15 also exposes creation and last-modification metadata, including the actor
-and timestamp. Inspect `creationRevision` and `lastModificationRevision` when the
-task needs provenance; preserve server-managed metadata when editing other fields.
-These values describe creation and the latest change, not a complete audit history.
-
-## Create or update
-
-Create on an ACTIVE version after reading its `fieldDefinitions`:
+For example, these are arguments to `govern.search_artifacts` for a name search. Add `field_id` to match a specific field.
 
 ```json
-{"operation": "create_artifact",
- "params": {"blueprint_id": "bp.system.govern_project", "version_id": "bv.system.default",
-            "name": "Churn model", "fields": {"description": "Quarterly churn scoring"}}}
+{
+  "field_filters": [{"condition_type": "CONTAINS", "condition": "churn"}],
+  "include_workflow": true
+}
 ```
 
-Retain the returned `id` and re-read with `get_artifact`.
+## Edit a field
 
-For a partial edit, use `update_artifact_fields` with `artifact_id` and `fields`
-(and `name` when it changes). It merges the given fields and preserves the rest.
-Compare the returned `fields` with the request; a field that did not persist means
-the value was rejected silently, for example a scalar sent to a list field.
+Use `update_artifact_fields` to change named fields or rename the item. For a
+rename alone, supply `artifact_id`, `name`, and `fields: {}`. The operation merges
+the supplied field keys. Each supplied list replaces the previous list for that
+field. Compare the saved value with the request. Govern can silently drop a scalar supplied for a list field.
 
-For a structural edit (workflow state, archived flag, blueprint reference), use
-`update_artifact` with the complete `definition` read from `get_artifact`, changed
-only where requested. A partial definition loses unrelated state.
+**Example — add an IT & Operations reviewer.** On a governed project's Overview
+page, the reviewer and final approver pickers are stored fields. Find the field ID
+in the project's blueprint version (the standard IT picker uses
+`signoff_reviewers_it`). Resolve the person or group's **Govern artifact ID**,
+append it to the current list if absent, and save that field. Read it back to
+verify the new and existing reviewers. The standard picker accepts user and group
+artifacts. To select a group that includes an automation key, use the **group’s
+artifact ID** here. To name the key directly on a blueprint version’s review
+gate, see [Configure a gate](./signoffs.md#configure-a-gate).
 
-`delete_artifact` removes the record; confirm the ID first.
+| Field definition | Value to supply |
+| --- | --- |
+| `sourceType: STORE` | Use the field ID as the key. Preserve computed fields. |
+| `listConfig` present, even if empty | An array, including for a single selection. |
+| `REFERENCE` | An artifact ID from one of the field's `allowedBlueprints`. |
+| `CATEGORY` or `DATE` | An exact category value, or an ISO 8601 datetime with timezone, respectively. |
+| Uploaded file or time series | The ID returned when creating the [supporting object](./supporting-objects.md). |
 
-## Field rules
+## Create or replace a record
 
-- Fields are keyed by ID in `fieldDefinitions`; the type key is `fieldType`.
-  Use the actual field ID, not its display label. User-entered values belong in
-  `sourceType: STORE` fields; preserve computed fields.
-- `listConfig` makes a field a list, even if the configuration is empty. Send an
-  array for one value as well. CATEGORY values must match the defined categories,
-  case-sensitively.
-- REFERENCE values are artifact IDs, including references to user and group
-  artifacts; they are not logins or group names. Inspect `allowedBlueprints`
-  before selecting them.
-- DATE values use an ISO-8601 datetime with timezone, for example
-  `2026-06-01T00:00:00.000Z`. Uploaded files and time series use IDs from
-  `upload_file` and `create_time_series`; see [Supporting objects](./supporting-objects.md).
-- `required` is enforced on every artifact whatever the workflow step or the view.
+For `create_artifact`, use an active blueprint version. Supply `blueprint_id`,
+`version_id`, `name`, and any required fields, or supply a complete `definition`.
+Required fields apply across all views and steps. Retain the returned artifact ID.
 
-For workflow transitions or approvals, follow [Signoffs](./signoffs.md). An artifact
-field edit is not a substitute for submitting feedback or approval.
+Use `update_artifact` only when you intend to replace the whole record and have
+a complete definition. If the read contains `__DATAIKU_REDACTED__`, use
+`update_artifact_fields` for field edits or renames. For a step transition or
+approval, follow [Workflow and signoffs](./signoffs.md).

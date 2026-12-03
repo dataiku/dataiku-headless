@@ -1,11 +1,11 @@
 ---
 name: operations
-description: Discover and execute Deployer, Govern and Agent Management operations with typed arguments, node policy and transport checks.
+description: Discover and execute Deployer and Govern operations with typed arguments, node policy and transport checks.
 ---
 
 # Shared operation interface
 
-Deployer, Govern profiles use four fixed MCP tools: search_operations,
+Deployer and Govern profiles use four fixed MCP tools: search_operations,
 describe_operation, run_read_operation and run_write_operation. Product actions
 are operation IDs, not individually registered MCP tools. The catalog stays stable
 across instance switches. Other profile types cannot use these tools.
@@ -48,7 +48,7 @@ missing feature from a single 404 or probe with writes.
 - [Deployer](./deployer.md): 14 public SDK operations for Project/API Deployer,
   including deployment future polling and API endpoint test execution. Select a Deployer profile even when it
   shares a URL with a Design or Automation node. Supports stdio and HTTP.
-- [Govern](./govern.md): 86 public SDK operations for artifacts, blueprints, signoffs and supporting administration. Govern requires stdio; HTTP execution is rejected before backend token exchange.
+- [Govern](./govern.md): 87 public SDK operations for artifacts, blueprints, signoffs and supporting administration. Govern requires stdio; HTTP execution is rejected before backend token exchange.
 
 Adapters use public Python SDK methods only. Do not fall back to direct endpoint
 calls or another identity when coverage is missing. Project construction remains
