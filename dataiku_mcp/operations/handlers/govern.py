@@ -240,6 +240,73 @@ def _version_state(version) -> dict[str, Any]:
     }
 
 
+def _count_conditions(value: Any) -> tuple[int, int]:
+    """Count non-empty visibility conditions, and the negated ones, anywhere in a definition."""
+    total = negated = 0
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key == "visibilityCondition" and item:
+                total += 1
+                if isinstance(item, dict) and item.get("negateCondition"):
+                    negated += 1
+            sub_total, sub_negated = _count_conditions(item)
+            total += sub_total
+            negated += sub_negated
+    elif isinstance(value, list):
+        for item in value:
+            sub_total, sub_negated = _count_conditions(item)
+            total += sub_total
+            negated += sub_negated
+    return total, negated
+
+
+def _definition_profile(definition: dict[str, Any]) -> dict[str, int]:
+    conditions, negated = _count_conditions(definition)
+    return {
+        "visibility_conditions": conditions,
+        "negated_conditions": negated,
+        "fields": len(definition.get("fieldDefinitions") or {}),
+        "hooks": len(definition.get("logicalHookList") or [])
+        + len(definition.get("postLogicalHookList") or []),
+        "actions": len(definition.get("actions") or {}),
+    }
+
+
+def _check_removals(
+    before: dict[str, int], after: dict[str, int], allowed: set[str]
+) -> None:
+    """Refuse a save that silently drops conditions, fields, hooks or actions.
+
+    The runtime read of a blueprint version has no visibility conditions, so
+    saving it back through the designer deletes all of them without an error.
+    """
+    kind_of = {"negated_conditions": "visibility_conditions"}
+    dropped = []
+    kinds = []
+    for key in before:
+        kind = kind_of.get(key, key)
+        if after[key] < before[key] and kind not in allowed:
+            dropped.append(f"{key}: {before[key]} -> {after[key]}")
+            if kind not in kinds:
+                kinds.append(kind)
+    if not dropped:
+        return
+    hint = ""
+    if before["visibility_conditions"] and not after["visibility_conditions"]:
+        hint = (
+            " The definition has no visibility condition at all: it was probably read "
+            "with for_edit=false (runtime view). Re-read with for_edit=true and apply the edit again."
+        )
+    raise ValueError(
+        "Refused: this save would remove "
+        + ", ".join(dropped)
+        + ". If that removal is intended, pass allowed_removals with: "
+        + ", ".join(kinds)
+        + "."
+        + hint
+    )
+
+
 def _signoff(client, artifact_id, step_id):
     return client.get_artifact(artifact_id).get_signoff(step_id)
 
@@ -956,16 +1023,30 @@ async def get_blueprint_version(
     version_id: VersionId,
     for_edit: Annotated[
         bool | None,
-        Field(description="Read the editable designer definition, including drafts."),
-    ] = None,
+        Field(
+            description=(
+                "Default true: the complete designer definition, including drafts and "
+                "visibility conditions. Needs blueprint designer rights. Set false only "
+                "to read without those rights: that runtime view omits every visibility "
+                "condition and must never be saved back."
+            )
+        ),
+    ] = True,
 ):
-    """Get a blueprint version definition (fields, workflow, views, hooks) and its trace (status, origin)."""
+    """Get a blueprint version definition (fields, workflow, views, hooks, visibility conditions) and its trace (status, origin)."""
 
     def _run(client):
-        if for_edit:
+        if for_edit is not False:
             return _version_state(_admin_version(client, blueprint_id, version_id))
         version = client.get_blueprint(blueprint_id).get_version(version_id)
-        return _version_state(version)
+        return {
+            **_version_state(version),
+            "read": "runtime",
+            "warning": (
+                "Runtime view: visibility conditions are omitted. Do not pass this "
+                "definition to update_blueprint_version."
+            ),
+        }
 
     return await _execute(_run)
 
@@ -1063,8 +1144,17 @@ async def update_blueprint_version(
             description="Save although artifacts use this version; they are migrated and can lose field data."
         ),
     ] = None,
+    allowed_removals: Annotated[
+        list[Literal["visibility_conditions", "fields", "hooks", "actions"]] | None,
+        Field(
+            description=(
+                "Kinds of element this edit is meant to remove. Without it, a save that "
+                "lowers the number of visibility conditions, fields, hooks or actions is refused."
+            )
+        ),
+    ] = None,
 ):
-    """Replace a blueprint version definition; a version with artifacts needs danger_zone_accepted, which migrates them and can discard field data."""
+    """Replace a blueprint version definition; a version with artifacts needs danger_zone_accepted, which migrates them and can discard field data. Refuses to remove conditions, fields, hooks or actions unless allowed_removals names them."""
 
     def _run(client):
         if "definition" in definition and "trace" in definition:
@@ -1073,7 +1163,13 @@ async def update_blueprint_version(
                 "result: saving the result would erase the version's fields and workflow."
             )
         version = _admin_version(client, blueprint_id, version_id)
-        stored_definition = _replace_raw(version.get_definition(), definition)
+        current = version.get_definition()
+        _check_removals(
+            _definition_profile(current.get_raw()),
+            _definition_profile(definition),
+            set(allowed_removals or ()),
+        )
+        stored_definition = _replace_raw(current, definition)
         stored_definition.save(danger_zone_accepted=danger_zone_accepted)
         return _version_state(version)
 

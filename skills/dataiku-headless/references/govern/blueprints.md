@@ -26,14 +26,19 @@ the blueprint ID. List its versions before choosing one to fork.
 2. When changing a structure already in use, fork a suitable version with
    `create_blueprint_version`. Supply its ID as `origin_version_id` to carry the
    existing fields, workflow, and views into the draft.
-3. Read `get_blueprint_version` with **`for_edit: true`**. The `trace` gives
+3. Read `get_blueprint_version` (the default, `for_edit: true`, is the complete
+   designer definition). Never edit a `for_edit: false` read: that runtime view has
+   no visibility conditions, and saving it would delete them all. The `trace` gives
    status and lineage. Edit the `definition`, keep its blueprint and version IDs,
    and save the complete, unredacted definition with `update_blueprint_version`.
    If the definition contains `__DATAIKU_REDACTED__`, use a scoped operation for
    the requested edit if one exists. Otherwise, stop and tell the user that
    Headless can’t safely make this change from the redacted definition. Keep the
    marker intact.
-4. Read the draft back and check the affected field, step, or view. Configure any
+4. `update_blueprint_version` refuses a save that lowers the number of visibility
+   conditions, fields, hooks or actions. When the user asked for that removal, pass
+   `allowed_removals` with the matching kinds. Otherwise, re-read and apply the edit again.
+5. Read the draft back and check the affected field, step, or view. Configure any
    [signoff gates](./signoffs.md) on the intended steps. If activation was
    requested, use `set_blueprint_version_status` and verify `trace.status`.
 
@@ -132,6 +137,8 @@ editing; button execution is a UI check. [Action handlers and examples](https://
 
 ## Capture a version
 
-For a snapshot, retain the version definition, trace, and step signoff
-configurations together. Protect the exported data. Cross-instance imports
-and artifact-version migration use the Govern UI.
+For a snapshot, read the version with `get_blueprint_version` and the default
+`for_edit: true` (a runtime read has no visibility conditions), and retain the
+version definition, trace, and step signoff configurations together. Protect
+the exported data. Cross-instance imports and artifact-version migration use
+the Govern UI.

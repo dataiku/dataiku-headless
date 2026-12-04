@@ -837,3 +837,179 @@ def test_designer_read_uses_admin_version_definition(monkeypatch):
         "definition": {"logicalHookList": ["unchanged"]},
         "trace": {"status": "DRAFT"},
     }
+
+
+def _designer_client(monkeypatch, stored):
+    """A Govern client whose designer version holds `stored`; records the PUT body."""
+    client = dataikuapi.GovernClient("https://govern.example", api_key="placeholder")
+    saved = {}
+
+    def perform(method, path, params=None, body=None):
+        assert path == "/admin/blueprint/bp.test/version/bv.v1"
+        if method == "PUT":
+            saved["body"] = copy.deepcopy(body)
+            return {"blueprintVersion": body}
+        return {
+            "blueprintVersion": copy.deepcopy(stored),
+            "blueprintVersionTrace": {"status": "ACTIVE"},
+        }
+
+    monkeypatch.setattr(client, "_perform_json", perform)
+    monkeypatch.setattr(govern, "get_govern_client", lambda: client)
+    monkeypatch.setattr(govern, "verified_govern_info", lambda client: {})
+    return saved
+
+
+_WITH_CONDITIONS = {
+    "id": {"blueprintId": "bp.test", "versionId": "bv.v1"},
+    "fieldDefinitions": {"a": {"fieldType": "TEXT"}, "b": {"fieldType": "TEXT"}},
+    "logicalHookList": [{"name": "h"}],
+    "uiDefinition": {
+        "views": {
+            "v": {
+                "viewComponent": {
+                    "type": "text-field",
+                    "fieldId": "a",
+                    "visibilityCondition": {"negateCondition": True, "x": 1},
+                }
+            },
+            "w": {
+                "viewComponent": {
+                    "type": "text-field",
+                    "fieldId": "b",
+                    "visibilityCondition": {"negateCondition": False, "x": 2},
+                }
+            },
+        }
+    },
+}
+
+
+def _run_update(arguments):
+    op = OPERATIONS["govern.update_blueprint_version"]
+    return asyncio.run(op.handler(**op.validate(arguments)))
+
+
+def _runtime_view(definition):
+    """What the runtime read returns: the same definition without any condition."""
+    stripped = copy.deepcopy(definition)
+    for view in stripped["uiDefinition"]["views"].values():
+        view["viewComponent"].pop("visibilityCondition", None)
+    return stripped
+
+
+def test_update_refuses_runtime_read_that_drops_conditions(monkeypatch):
+    saved = _designer_client(monkeypatch, _WITH_CONDITIONS)
+    with pytest.raises(Exception) as excinfo:
+        _run_update(
+            {
+                "blueprint_id": "bp.test",
+                "version_id": "bv.v1",
+                "definition": _runtime_view(_WITH_CONDITIONS),
+            }
+        )
+    assert "visibility_conditions: 2 -> 0" in str(excinfo.value)
+    assert "for_edit=true" in str(excinfo.value)
+    assert "body" not in saved
+
+
+def test_update_refuses_a_dropped_field_unless_allowed(monkeypatch):
+    smaller = copy.deepcopy(_WITH_CONDITIONS)
+    del smaller["fieldDefinitions"]["b"]
+    saved = _designer_client(monkeypatch, _WITH_CONDITIONS)
+    with pytest.raises(Exception) as excinfo:
+        _run_update(
+            {"blueprint_id": "bp.test", "version_id": "bv.v1", "definition": smaller}
+        )
+    assert "fields: 2 -> 1" in str(excinfo.value)
+    assert "body" not in saved
+    _run_update(
+        {
+            "blueprint_id": "bp.test",
+            "version_id": "bv.v1",
+            "definition": smaller,
+            "allowed_removals": ["fields"],
+        }
+    )
+    assert "b" not in saved["body"]["fieldDefinitions"]
+
+
+def test_update_keeps_working_for_an_edit_that_removes_nothing(monkeypatch):
+    edited = copy.deepcopy(_WITH_CONDITIONS)
+    edited["fieldDefinitions"]["c"] = {"fieldType": "TEXT"}
+    saved = _designer_client(monkeypatch, _WITH_CONDITIONS)
+    _run_update(
+        {"blueprint_id": "bp.test", "version_id": "bv.v1", "definition": edited}
+    )
+    assert "c" in saved["body"]["fieldDefinitions"]
+    assert govern._count_conditions(saved["body"]) == (2, 1)
+
+
+def test_blueprint_version_read_defaults_to_designer(monkeypatch):
+    client = dataikuapi.GovernClient("https://govern.example", api_key="placeholder")
+    paths = []
+
+    def perform(method, path):
+        paths.append(path)
+        return {
+            "blueprintVersion": {"logicalHookList": []},
+            "blueprintVersionTrace": {"status": "ACTIVE"},
+        }
+
+    monkeypatch.setattr(client, "_perform_json", perform)
+    monkeypatch.setattr(govern, "get_govern_client", lambda: client)
+    op = OPERATIONS["govern.get_blueprint_version"]
+    result = asyncio.run(
+        op.handler(**op.validate({"blueprint_id": "bp.test", "version_id": "bv.v1"}))
+    )
+    assert set(paths) == {"/admin/blueprint/bp.test/version/bv.v1"}
+    assert "warning" not in result
+
+
+def test_update_names_the_kind_to_allow_for_a_dropped_negation(monkeypatch):
+    flipped = copy.deepcopy(_WITH_CONDITIONS)
+    condition = flipped["uiDefinition"]["views"]["v"]["viewComponent"]
+    condition["visibilityCondition"]["negateCondition"] = False
+    saved = _designer_client(monkeypatch, _WITH_CONDITIONS)
+    with pytest.raises(Exception) as excinfo:
+        _run_update(
+            {"blueprint_id": "bp.test", "version_id": "bv.v1", "definition": flipped}
+        )
+    assert "negated_conditions: 1 -> 0" in str(excinfo.value)
+    assert "allowed_removals with: visibility_conditions." in str(excinfo.value)
+    assert "body" not in saved
+    _run_update(
+        {
+            "blueprint_id": "bp.test",
+            "version_id": "bv.v1",
+            "definition": flipped,
+            "allowed_removals": ["visibility_conditions"],
+        }
+    )
+    assert govern._count_conditions(saved["body"]) == (2, 0)
+
+
+def test_runtime_blueprint_version_read_carries_a_warning(monkeypatch):
+    client = dataikuapi.GovernClient("https://govern.example", api_key="placeholder")
+    paths = []
+
+    def perform(method, path):
+        paths.append(path)
+        return {
+            "blueprintVersion": {"logicalHookList": []},
+            "blueprintVersionTrace": {"status": "ACTIVE"},
+        }
+
+    monkeypatch.setattr(client, "_perform_json", perform)
+    monkeypatch.setattr(govern, "get_govern_client", lambda: client)
+    op = OPERATIONS["govern.get_blueprint_version"]
+    result = asyncio.run(
+        op.handler(
+            **op.validate(
+                {"blueprint_id": "bp.test", "version_id": "bv.v1", "for_edit": False}
+            )
+        )
+    )
+    assert set(paths) == {"/blueprint/bp.test/version/bv.v1"}
+    assert result["read"] == "runtime"
+    assert "visibility conditions are omitted" in result["warning"]
