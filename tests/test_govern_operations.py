@@ -494,11 +494,19 @@ def test_govern_not_found_reports_reason_without_echoing_id_or_retrying(monkeypa
         ),
         (
             f'You cannot set steps as finished if the corresponding final approval is mandatory but its status is not "Approved". Unvalidated Step Ids : [{SECRET}]',
-            "A mandatory sign-off must be approved before its workflow step can be marked finished.",
+            "A mandatory sign-off must be approved before its workflow step can be marked finished or skipped.",
         ),
         (
             f'You cannot have newly skipped steps if the corresponding final approval is mandatory but its status is not "Approved". Unvalidated Step Ids : [{SECRET}]',
-            "A mandatory sign-off must be approved before its workflow step can be marked skipped.",
+            "A mandatory sign-off must be approved before its workflow step can be marked finished or skipped.",
+        ),
+        (
+            f"View Component label is required in blueprint version: {{blueprintId: bp.test, versionId: {SECRET}}}",
+            "A view component needs a non-empty label.",
+        ),
+        (
+            f"Param label in ActionViewComponent is required in blueprint version `{{blueprintId: bp.test, versionId: bv.v1}}` and action id: {SECRET}",
+            "An action view component needs a non-empty actionButtonLabel.",
         ),
         (
             f"A sign-off already exists for id {SECRET}",

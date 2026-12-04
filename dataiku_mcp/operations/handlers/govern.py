@@ -106,14 +106,22 @@ def govern_error_text(exc: Exception) -> str:
             if message in _GOVERN_VALIDATION_REFUSALS:
                 return message
             # These server messages include object or step IDs. Keep only the reason.
+            # Govern can answer a refused skip with its "finished" message.
             if message.startswith(
-                'You cannot set steps as finished if the corresponding final approval is mandatory but its status is not "Approved". Unvalidated Step Ids : '
+                (
+                    'You cannot set steps as finished if the corresponding final approval is mandatory but its status is not "Approved". Unvalidated Step Ids : ',
+                    'You cannot have newly skipped steps if the corresponding final approval is mandatory but its status is not "Approved". Unvalidated Step Ids : ',
+                )
             ):
-                return "A mandatory sign-off must be approved before its workflow step can be marked finished."
+                return "A mandatory sign-off must be approved before its workflow step can be marked finished or skipped."
             if message.startswith(
-                'You cannot have newly skipped steps if the corresponding final approval is mandatory but its status is not "Approved". Unvalidated Step Ids : '
+                "View Component label is required in blueprint version: "
             ):
-                return "A mandatory sign-off must be approved before its workflow step can be marked skipped."
+                return "A view component needs a non-empty label."
+            if message.startswith(
+                "Param label in ActionViewComponent is required in blueprint version "
+            ):
+                return "An action view component needs a non-empty actionButtonLabel."
             if message.startswith("A sign-off already exists for id "):
                 return "A sign-off already exists. Read the existing sign-off for this step."
             if message.startswith(

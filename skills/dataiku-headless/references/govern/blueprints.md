@@ -40,7 +40,7 @@ the blueprint ID. List its versions before choosing one to fork.
    `allowed_removals` with the matching kinds. Otherwise, re-read and apply the edit again.
 5. Read the draft back and check the affected field, step, or view. Configure any
    [signoff gates](./signoffs.md) on the intended steps. If activation was
-   requested, use `set_blueprint_version_status` and verify `trace.status`.
+   requested, use `set_blueprint_version_status` and verify the returned `status`.
 
 Saving a version already used by artifacts requires `danger_zone_accepted: true`
 and migrates those artifacts. Removing or retyping a field can discard stored
@@ -129,9 +129,11 @@ before retrying. [Hook handlers and examples](https://developer.dataiku.com/late
 
 Store a scripted action under `definition.actions[actionId]` with its `name`,
 `description`, and `script`. Place a component of type `action` in a view with
-that `actionId` and a nonempty `actionButtonLabel`. Its script gets context from `get_artifact_action_handler()`
+that `actionId`, a nonempty `label`, and a nonempty `actionButtonLabel` (the
+button text). Govern refuses the save if one of them is empty. Its script gets context from `get_artifact_action_handler()`
 in `govern.core.artifact_action_handler`. Read `enrichedArtifact`, `params`, and
-`client` from that handler and report `status` and `message`.
+`client` from that handler and report `status` and `message`. The hook
+`get_handler()` fails in an action script.
 Test the button in the artifact UI. Headless exposes the version definition for
 editing; button execution is a UI check. [Action handlers and examples](https://developer.dataiku.com/latest/concepts-and-examples/govern/govern-advanced/govern-actions.html)
 
