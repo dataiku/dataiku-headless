@@ -21,7 +21,10 @@ with the parent. Hiding a parent also hides its children. Their records still ex
    available. The default limit is 100 hits. If `has_more` is true, narrow the
    search or raise `max_results` before reporting a complete inventory.
 2. Read the matching record with `get_artifact`. Use its `blueprintVersionId`
-   with `get_blueprint_version` to inspect the field definitions for this record.
+   with `get_blueprint_version` to inspect field definitions and workflow order.
+   If you lack designer access, pass `for_edit: false` for a runtime view.
+   It omits visibility conditions. Before editing the blueprint, read the designer
+   definition with `for_edit: true`.
    On Govern 15, `creationRevision` and `lastModificationRevision` identify the
    actor and timestamp for the first and latest changes. Use the UI timeline for intervening events.
 

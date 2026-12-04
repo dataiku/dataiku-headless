@@ -30,7 +30,7 @@ the blueprint ID. List its versions before choosing one to fork.
    designer definition). Never edit a `for_edit: false` read: that runtime view has
    no visibility conditions, and saving it would delete them all. The `trace` gives
    status and lineage. Edit the `definition`, keep its blueprint and version IDs,
-   and save the complete, unredacted definition with `update_blueprint_version`.
+   and save the complete definition with `update_blueprint_version`.
    If the definition contains `__DATAIKU_REDACTED__`, use a scoped operation for
    the requested edit if one exists. Otherwise, stop and tell the user that
    Headless can’t safely make this change from the redacted definition. Keep the

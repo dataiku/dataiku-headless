@@ -49,10 +49,12 @@ Before submitting feedback, find the intended group in
 key’s public ID. For final approval, check `approvalUsersRelations` instead.
 Each relation’s `grantedBy` shows how the identity qualifies.
 
-If the key is missing from the feedback group, read its `users` in
-`get_signoff.configuration.feedbackUsersGroups`. For a role entry, follow the
-`roleId` to the [assignment rules](./roles-and-permissions.md). After an
-assignment change, read `get_signoff_details` again before submitting feedback.
+If the calling credential is ineligible, stop and tell the user which feedback
+group or approval role it lacks. To explain why, trace the configured participants
+in `get_signoff.configuration` through the [assignment rules](./roles-and-permissions.md).
+Change eligibility for the calling credential only when the user explicitly
+authorizes that change. After an authorized change, re-read `get_signoff_details`
+before submitting a response.
 
 | Intent | Operation and input |
 | --- | --- |
@@ -97,8 +99,8 @@ the gate and its reset schedule. [Sign-off configuration reference](https://doc.
 Each entry in `feedbackUsersGroups` has an ID, a nonempty title, and users. The ID identifies
 the feedback group when recording or delegating feedback. The `approvers` list is
 flat. Both accept `usersContainer` entries. Use lowercase `user` with `login`,
-`group` with `groupName`, or `role` with `roleId`. To designate an
-automation key directly, add the following entry to the selected feedback group’s
+`group` with `groupName`, or `role` with `roleId`. When the user explicitly authorizes designating an
+automation key as a reviewer or approver, add the following entry to the selected feedback group’s
 `users` list, or to `approvers` if the key should make the final decision.
 For `globalAPIKeyId`, use the public ID after the `api:` prefix in
 `authIdentifier`. Keep the authentication secret out of the configuration.
