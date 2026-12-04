@@ -369,3 +369,18 @@ def test_connection_manager_cancellation_during_startup(
 
     asyncio.run(invoke())
     assert len(starts) == (2 if elicitation == "decline" else 1)
+
+
+@pytest.mark.parametrize(
+    "http_request,header,reported",
+    [(True, "primary", True), (True, "other", False), (False, "primary", False)],
+)
+def test_current_instance_reports_request_scoped_selection(
+    monkeypatch, http_request, header, reported
+):
+    monkeypatch.setattr(request, "is_http_request", lambda: http_request)
+    monkeypatch.setattr(
+        instances, "get_http_headers", lambda: {"x-dataiku-instance": header}
+    )
+    result = _current(monkeypatch, _FakeClient({"dssVersion": "14.7.2"}))
+    assert result.get("request_scoped_instance", False) is reported

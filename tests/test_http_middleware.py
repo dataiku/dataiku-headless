@@ -306,3 +306,65 @@ def test_http_identity_is_reset_when_instance_pinning_fails(monkeypatch):
         asyncio.run(middleware.on_call_tool(context, call_next))
 
     assert events == [("reset_identity", "identity")]
+
+
+@pytest.mark.parametrize("tool_name", ["list_projects", "switch_instance"])
+def test_http_instance_header_pins_target_before_exchange(monkeypatch, tool_name):
+    from dataiku_mcp.config.models import DSSInstance
+
+    seen = []
+    monkeypatch.setattr(
+        server,
+        "get_access_token",
+        lambda: SimpleNamespace(
+            token="mcp-token", claims={"iss": "https://idp.example", "sub": "alice"}
+        ),
+    )
+    monkeypatch.setattr(
+        server, "get_http_headers", lambda: {"x-dataiku-instance": "prod"}
+    )
+    monkeypatch.setattr(
+        request.http,
+        "get_instances_and_selections",
+        lambda: (
+            {
+                "prod": DSSInstance(
+                    name="prod",
+                    url="https://prod.example",
+                    instance_type="automation",
+                    no_check_certificate=False,
+                    source="http",
+                )
+            },
+            {},
+        ),
+    )
+
+    async def exchange(token):
+        seen.append(("exchange", request.get_pinned_instance().name))
+        return "delegated-token"
+
+    monkeypatch.setattr(server, "exchange_http_token", exchange)
+
+    async def get_tool(name):
+        return SimpleNamespace(meta=PROJECT_READ_POLICY, tags=set())
+
+    monkeypatch.setattr(server.mcp, "get_tool", get_tool)
+
+    async def call_next(context):
+        assert request.get_http_dss_token() == "delegated-token"
+        seen.append(("call", request.get_pinned_instance().name))
+
+    context = SimpleNamespace(
+        message=SimpleNamespace(name=tool_name), fastmcp_context=None
+    )
+    if tool_name == "switch_instance":
+        with pytest.raises(ValueError, match="request-pinned"):
+            asyncio.run(
+                server.RequestContextMiddleware().on_call_tool(context, call_next)
+            )
+        assert seen == []
+    else:
+        asyncio.run(server.RequestContextMiddleware().on_call_tool(context, call_next))
+        assert seen == [("exchange", "prod"), ("call", "prod")]
+    assert not request.is_http_request()

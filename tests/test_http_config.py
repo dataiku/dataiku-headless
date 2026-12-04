@@ -943,3 +943,35 @@ def test_token_exchange_reports_sanitized_failures(
         assert "returned a non-object response" in caplog.text
     else:
         assert "contained no access token" in caplog.text
+
+
+def test_request_pinned_instances_are_isolated_without_changing_user_selection(
+    http_config,
+):
+
+    http.initialize_config()
+    identity = request.bind_http_identity("https://idp.example", "alice")
+    request.set_current_instance("sandbox")
+    before = http_config.read_text()
+
+    async def call(name):
+        pinned = request.pin_current_instance(name)
+        try:
+            await asyncio.sleep(0)
+            assert request.get_pinned_instance().name == name
+            return request.get_pinned_instance().delegated_audience
+        finally:
+            request.reset_pinned_instance(pinned)
+
+    try:
+
+        async def concurrent():
+            await asyncio.gather(call("sandbox"), call("prod"))
+
+        asyncio.run(concurrent())
+        for invalid in ("", "not-in-catalog"):
+            with pytest.raises(ValueError, match="Unknown request-scoped"):
+                request.pin_current_instance(invalid)
+        assert http_config.read_text() == before
+    finally:
+        request.reset_http_identity(identity)

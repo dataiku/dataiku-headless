@@ -24,7 +24,7 @@ from fastmcp.server.auth import MultiAuth
 from fastmcp.server.auth.oidc_proxy import OIDCProxy
 from fastmcp.server.auth.providers.azure import AzureProvider
 from fastmcp.server.auth.providers.jwt import JWTVerifier
-from fastmcp.server.dependencies import get_access_token
+from fastmcp.server.dependencies import get_access_token, get_http_headers
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from mcp.types import CallToolRequestParams
 
@@ -103,8 +103,21 @@ class RequestContextMiddleware(Middleware):
             )
 
         try:
-            pinned_instance_reset_token = request.pin_current_instance()
+            instance_name = (
+                get_http_headers().get("x-dataiku-instance")
+                if access_token is not None
+                else None
+            )
+            pinned_instance_reset_token = (
+                request.pin_current_instance(instance_name)
+                if instance_name is not None
+                else request.pin_current_instance()
+            )
             tool_name = context.message.name
+            if instance_name is not None and tool_name == "switch_instance":
+                raise ValueError(
+                    "Cannot switch instances in a request-pinned connection."
+                )
             tool_server = (
                 context.fastmcp_context.fastmcp if context.fastmcp_context else mcp
             )

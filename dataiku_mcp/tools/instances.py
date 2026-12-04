@@ -20,6 +20,7 @@ from dataclasses import asdict
 from typing import Annotated
 
 from fastmcp import Context
+from fastmcp.server.dependencies import get_http_headers
 from pydantic import Field
 
 from ..instance_policy import INSTANCE_MANAGEMENT_POLICY, SUPPORTED_DSS_INSTANCE_TYPES
@@ -128,6 +129,11 @@ async def get_current_instance(ctx: Context) -> str:
     current_instance.pop("api_key", None)
     current_instance.pop("api_ticket", None)
     current_instance.pop("encrypted_rpc_cert_path", None)
+    if (
+        request.is_http_request()
+        and get_http_headers().get("x-dataiku-instance") == current_instance["name"]
+    ):
+        current_instance["request_scoped_instance"] = True
     if current_instance["instance_type"] not in SUPPORTED_DSS_INSTANCE_TYPES:
         current_instance["connection_status"] = "unsupported"
         return compact_json(omit_empty(current_instance))

@@ -401,3 +401,6 @@ Start with [`CONTRIBUTING.md`](CONTRIBUTING.md) to report an issue or open a pul
 ## License
 
 Licensed under the **[Apache License 2.0](LICENSE)**. Copyright 2026 Dataiku.
+
+HTTP gateways can pin each call to a catalog instance with `X-Dataiku-Instance`,
+without changing the user’s saved selection. See [HTTP deployment](docs/http-deployment.md#request-scoped-instance-selection-for-gateways).

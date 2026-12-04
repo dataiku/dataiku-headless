@@ -125,6 +125,23 @@ The instance catalog is not an authorization list: any authenticated user can
 select an entry, and Dataiku decides what that user may do. `configure_instance` and
 `delete_instance` are therefore disabled in HTTP mode.
 
+## Request-scoped instance selection for gateways
+
+An authenticated HTTP caller can send `X-Dataiku-Instance` with an exact name from
+`list_instances`. The server validates it against the platform-managed catalog
+and pins that instance for this request before applying instance-type policy or
+exchanging the MCP token. Unknown or empty names fail closed. No saved user
+selection changes. Concurrent calls by the same identity can target different
+instances without a `switch_instance` race.
+
+`get_current_instance` includes `request_scoped_instance: true` when the header
+is active, so gateways can reject older servers that silently ignore the header.
+Send the header on every operation in a named gateway connection. A request
+carrying it cannot invoke `switch_instance`. Requests without the header retain
+the existing per-user selection behavior. Selection does not grant permissions:
+the verified MCP identity, token exchange and Dataiku's permissions still apply.
+Use an MCP-audience bearer token; local stdio API keys are not HTTP access tokens.
+
 ## Distribute the interactive OAuth plugin
 
 The public `headless` marketplace plugin starts its own stdio server and

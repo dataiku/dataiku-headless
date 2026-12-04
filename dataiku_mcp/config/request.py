@@ -84,14 +84,22 @@ def get_instances() -> dict[str, DSSInstance]:
     return stdio.get_instances()
 
 
-def pin_current_instance() -> Token:
+def pin_current_instance(instance_name: str | None = None) -> Token:
     """Snapshot the active instance for the current MCP request."""
     identity = _http_identity.get()
     if identity is None:
+        if instance_name is not None:
+            raise ValueError(
+                "Request-scoped instance selection requires HTTP authentication."
+            )
         return _pinned_instance.set(stdio.get_current_instance())
 
     issuer, subject = identity
     instances, selections = http.get_instances_and_selections()
+    if instance_name is not None:
+        if instance_name not in instances:
+            raise ValueError("Unknown request-scoped Dataiku instance.")
+        return _pinned_instance.set(instances[instance_name])
     selected_name = selections.get(issuer, {}).get(subject)
     return _pinned_instance.set(instances.get(selected_name))
 
