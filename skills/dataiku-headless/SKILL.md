@@ -28,7 +28,7 @@ The configured instance type controls which tools are allowed; it does not estab
 5. Treat the matching reference guide as the source of truth for object-specific concepts, inspection steps, and required references.
 6. Route in-project asset creation and modification through `./references/cobuild.md` unless the matching guide documents a narrow direct exception. Treat Cobuild as the Dataiku implementation expert: explain the goal and real constraints in plain language, and let it choose how to accomplish the work.
 7. Use direct writes only for exceptions documented in the matching reference guide. Missing Cobuild coverage does not authorize a new direct-write path.
-8. Use visual recipes by default. A code recipe is appropriate only when the user explicitly requests a code-based transformation.
+8. Leave recipe selection to Cobuild by default without specifying a recipe type. When you need to request a specific recipe type, prefer a visual recipe unless the user explicitly requests code.
 9. Keep dataset analysis in Dataiku by default.
 10. Preserve surrounding flow, storage, and operational context unless the user requests a change.
 11. If MCP or Cobuild coverage is insufficient, stop and report the gap rather than falling back to raw Python, `dataikuapi`, or ad hoc REST calls. Attribute the gap to the Dataiku version only when that requirement is known; otherwise, do not guess.

@@ -20,7 +20,7 @@ Use recipe families to understand existing assets. For new transformations, desc
 - **GenAI** recipes apply LLMs, process documents, populate Knowledge Banks, or evaluate LLM and agent outputs.
 - **Code** recipes run custom code or SQL.
 
-Use visual recipe families by default. Use a Code recipe only when the user explicitly requests a code-based transformation.
+Leave recipe selection to Cobuild by default without specifying a recipe type. When you need to request a specific recipe type, prefer a visual recipe unless the user explicitly requests code. Preserve explicit user requirements and verified constraints.
 
 A recipe's outputs must fit the surrounding Flow. Inspect input schemas and existing storage context before requesting new datasets or managed folders. When a new managed output needs a connection, use the datasets, managed-folders, and, when needed, connections skills to ground the Cobuild request.
 
