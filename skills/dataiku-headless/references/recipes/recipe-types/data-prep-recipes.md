@@ -5,7 +5,7 @@ description: Conceptual guide to selecting and interpreting Dataiku visual data-
 
 # Data Prep Recipes
 
-Read this reference when inspecting or describing a visual data-prep recipe. Use the recipe type that expresses the intended transformation directly; do not use a Code recipe unless the user explicitly requests code.
+Read this reference when inspecting or describing a visual data-prep recipe. Leave recipe selection to Cobuild by default; when you need to request a specific recipe type, prefer a visual recipe that expresses the intended transformation directly unless the user explicitly requests code.
 
 | Intent | Recipe types | Selection guidance |
 | --- | --- | --- |

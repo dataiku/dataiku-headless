@@ -26,9 +26,9 @@ The configured instance type controls which tools are allowed; it does not estab
 3. Discover project keys and object identifiers through tools; do not invent them.
 4. Read before write. Inspect the current object, flow context, jobs, or run history before changing anything.
 5. Treat the matching reference guide as the source of truth for object-specific concepts, inspection steps, and required references.
-6. Route in-project asset creation and modification through `./references/cobuild.md` unless the matching guide documents a narrow direct exception.
+6. Route in-project asset creation and modification through `./references/cobuild.md` unless the matching guide documents a narrow direct exception. Treat Cobuild as the Dataiku implementation expert: explain the goal and real constraints in plain language, and let it choose how to accomplish the work.
 7. Use direct writes only for exceptions documented in the matching reference guide. Missing Cobuild coverage does not authorize a new direct-write path.
-8. Use visual recipes by default. A code recipe is appropriate only when the user explicitly requests a code-based transformation.
+8. Leave recipe selection to Cobuild by default without specifying a recipe type. When you need to request a specific recipe type, prefer a visual recipe unless the user explicitly requests code.
 9. Keep dataset analysis in Dataiku by default.
 10. Preserve surrounding flow, storage, and operational context unless the user requests a change.
 11. If MCP or Cobuild coverage is insufficient, stop and report the gap rather than falling back to raw Python, `dataikuapi`, or ad hoc REST calls. Attribute the gap to the Dataiku version only when that requirement is known; otherwise, do not guess.
@@ -42,7 +42,7 @@ On Automation, use the relevant inspection/execution guide without creating or e
 2. Read the matching reference guide from the routing table below.
 3. Follow that guide's inspection flow and read any references it explicitly requires.
 4. If the task is read-only, answer from the inspected state.
-5. If the task changes in-project assets, switch to `./references/cobuild.md` with grounded names, constraints, and context from the guide.
+5. If the task changes in-project assets, switch to `./references/cobuild.md` with the user's intended outcome, relevant object names, verified context, and required constraints. Leave implementation choices to Cobuild unless the user specifies them or a verified constraint requires them.
 6. If the task is a documented direct-write exception, follow the matching guide's direct-write path instead of forcing it through Cobuild.
 7. Keep the user's main object of work as the primary guide. Read supporting guides only when the primary guide tells you they are relevant.
 8. For tasks that span multiple object types, keep one primary guide and read supporting guides for dependent objects or job/run follow-up.
@@ -59,7 +59,7 @@ On Automation, use the relevant inspection/execution guide without creating or e
 | Inspect, create, or publish a project bundle for deployment | `./references/project-bundles.md` |
 | Build, modify, or continue project-level work through Cobuild | `./references/cobuild.md` |
 | Inspect datasets, schema, samples, or metrics; export a local CSV; or create an Uploaded Files dataset | `./references/datasets.md` |
-| Inspect recipes, choose a recipe family, or ground a flow transformation | `./references/recipes.md` |
+| Inspect recipes or provide context for a Flow transformation | `./references/recipes.md` |
 | Select which container one existing recipe, ML task, WebApp backend, Knowledge Bank, or agent tool runs in | `./references/container-execution.md` |
 | Run an existing dataset or recipe, or track jobs, waits, and logs | `./references/jobs.md` |
 | Inspect managed folders, create one on a chosen connection, or upload a user-supplied local file into one | `./references/managed_folders.md` |
