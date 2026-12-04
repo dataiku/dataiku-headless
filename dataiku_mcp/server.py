@@ -46,7 +46,7 @@ DSS_INDEPENDENT_TOOL_TAG = "dss-independent"
 
 def _http_auth() -> JWTVerifier | MultiAuth | GatewayTokenVerifier:
     auth_settings = http.get_auth_settings()
-    if auth_settings.provider == "pat_gateway":
+    if auth_settings.provider == "gateway":
         return GatewayTokenVerifier(auth_settings.gateway_token)
     direct_token_verifier = JWTVerifier(
         jwks_uri=auth_settings.jwks_uri,
@@ -99,34 +99,33 @@ class RequestContextMiddleware(Middleware):
         pinned_instance_reset_token = None
         api_key_reset_token = None
 
-        gateway_pat = False
+        gateway_auth = False
         access_token = get_access_token()
         if access_token is not None:
             claims = access_token.claims
-            gateway_pat = claims.get("iss") == "urn:dataiku:pat-gateway"
+            gateway_auth = claims.get("iss") == "urn:mcp:gateway"
             headers = get_http_headers()
-            if gateway_pat:
-                if http.get_auth_settings().provider != "pat_gateway":
-                    raise ValueError(
-                        "PAT gateway identity is not enabled on this server."
-                    )
-                owner = headers.get("x-styr-connection", "")
-                api_key = headers.get("x-dataiku-api-key", "")
+            if gateway_auth:
+                gateway_settings = http.get_auth_settings()
+                if gateway_settings.provider != "gateway":
+                    raise ValueError("Gateway identity is not enabled on this server.")
+                owner = headers.get(gateway_settings.identity_header.lower(), "")
+                api_key = headers.get(gateway_settings.credential_header.lower(), "")
                 if (
                     not re.fullmatch(r"[0-9a-f]{64}", owner)
                     or not re.fullmatch(r"[!-~]{1,8192}", api_key)
                     or not headers.get("x-dataiku-instance")
                 ):
                     raise ValueError(
-                        "PAT gateway requests require connection identity, instance and native credential headers."
+                        "Gateway requests require connection identity, instance and credential headers."
                     )
                 http_identity_reset_token = request.bind_http_identity(
                     claims["iss"], owner
                 )
             else:
-                if "x-dataiku-api-key" in headers:
+                if "x-mcp-api-key" in headers:
                     raise ValueError(
-                        "Native credentials require the explicit PAT gateway authentication mode."
+                        "Forwarded credentials require the explicit gateway authentication mode."
                     )
                 http_identity_reset_token = request.bind_http_identity(
                     claims.get("iss"), claims.get("sub")
@@ -171,7 +170,7 @@ class RequestContextMiddleware(Middleware):
                     instance.instance_type in SUPPORTED_DSS_INSTANCE_TYPES
                 )
             if access_token is not None and requires_dss_token:
-                if gateway_pat:
+                if gateway_auth:
                     api_key_reset_token = request.bind_http_api_key(api_key)
                 else:
                     dss_token = await exchange_http_token(access_token.token)

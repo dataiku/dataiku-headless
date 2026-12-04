@@ -405,4 +405,4 @@ Licensed under the **[Apache License 2.0](LICENSE)**. Copyright 2026 Dataiku.
 HTTP gateways can pin each call to a catalog instance with `X-Dataiku-Instance`,
 without changing the user’s saved selection. See [HTTP deployment](docs/http-deployment.md#request-scoped-instance-selection-for-gateways).
 
-Trusted HTTP gateways can also use native Dataiku PATs without an identity provider: authenticate the gateway separately and send a request-scoped user API key. See [PAT gateway mode](docs/http-deployment.md#trusted-gateway-with-native-dataiku-pats).
+Trusted HTTP gateways can also use native Dataiku PATs without an identity provider: authenticate the gateway separately and send a request-scoped user API key. See [gateway authentication](docs/http-deployment.md#trusted-gateway-with-forwarded-api-keys).

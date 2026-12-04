@@ -166,18 +166,54 @@ class EntraAuthConfig(_StrictConfigModel):
         return f"https://login.microsoftonline.com/{self.tenant_id}/oauth2/v2.0/token"
 
 
-class PATGatewayAuthConfig(_StrictConfigModel):
-    provider: Literal["pat_gateway"]
+class GatewayAuthConfig(_StrictConfigModel):
+    provider: Literal["gateway"]
     gateway_token: Annotated[
         str,
         StringConstraints(
             min_length=32, max_length=512, pattern=r"^[A-Za-z0-9._~+/-]+=*$"
         ),
     ] = Field(repr=False)
+    credential_header: Annotated[
+        str, StringConstraints(pattern=r"^[A-Za-z][A-Za-z0-9-]{0,79}$")
+    ] = "X-MCP-API-Key"
+    identity_header: Annotated[
+        str, StringConstraints(pattern=r"^[A-Za-z][A-Za-z0-9-]{0,79}$")
+    ] = "X-MCP-Connection"
+
+    @model_validator(mode="after")
+    def validate_headers(self) -> "GatewayAuthConfig":
+        names = [self.credential_header.lower(), self.identity_header.lower()]
+        reserved = {
+            "authorization",
+            "proxy-authorization",
+            "cookie",
+            "set-cookie",
+            "host",
+            "connection",
+            "content-length",
+            "content-type",
+            "transfer-encoding",
+            "te",
+            "trailer",
+            "upgrade",
+            "forwarded",
+            "origin",
+            "referer",
+            "x-real-ip",
+            "x-dataiku-instance",
+        }
+        if len(set(names)) != len(names) or any(
+            name in reserved or name.startswith("x-forwarded-") for name in names
+        ):
+            raise ValueError(
+                "Gateway credential and identity headers must be distinct and must not override transport or routing headers"
+            )
+        return self
 
 
 HTTPAuthConfig = Annotated[
-    EntraAuthConfig | GenericOIDCAuthConfig | PATGatewayAuthConfig,
+    EntraAuthConfig | GenericOIDCAuthConfig | GatewayAuthConfig,
     Field(discriminator="provider"),
 ]
 
@@ -199,7 +235,7 @@ class HTTPDSSInstanceConfig(_DSSInstanceConfig):
         )
 
 
-class PATGatewayDSSInstanceConfig(_DSSInstanceConfig):
+class DirectDSSInstanceConfig(_DSSInstanceConfig):
     def to_instance(self, name: str) -> DSSInstance:
         return DSSInstance(
             name=name,
@@ -215,7 +251,7 @@ class HTTPConfig(_StrictConfigModel):
     server: HTTPServerConfig
     auth: HTTPAuthConfig
     dss_instances: dict[
-        NonEmptyString, HTTPDSSInstanceConfig | PATGatewayDSSInstanceConfig
+        NonEmptyString, HTTPDSSInstanceConfig | DirectDSSInstanceConfig
     ] = Field(min_length=1)
     user_selections: dict[
         NonEmptyString,
@@ -224,13 +260,13 @@ class HTTPConfig(_StrictConfigModel):
 
     @model_validator(mode="after")
     def validate_provider_configuration(self) -> "HTTPConfig":
-        if self.auth.provider == "pat_gateway":
+        if self.auth.provider == "gateway":
             if any(
-                not isinstance(instance, PATGatewayDSSInstanceConfig)
+                not isinstance(instance, DirectDSSInstanceConfig)
                 for instance in self.dss_instances.values()
             ):
                 raise ValueError(
-                    "PAT gateway instances must not declare delegated token settings"
+                    "Gateway instances must not declare delegated token settings"
                 )
             return self
         if any(

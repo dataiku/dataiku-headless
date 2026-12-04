@@ -23,7 +23,7 @@ Clients can authenticate through three paths:
   sends it with each request. This is useful for custom applications that manage
   OAuth themselves.
 
-The OAuth paths use downstream token exchange. The PAT gateway path calls DSS
+The OAuth paths use downstream token exchange. The gateway API-key path calls DSS
 with the supplied native API key. Stdio continues to work as before.
 
 | | Stdio | Streamable HTTP |
@@ -39,7 +39,7 @@ need a caller-supplied local path—such as local CSV export, file upload,
 project-library writes, or local plugin sources—are unavailable. Follow the
 object-specific skill guidance for supported HTTP alternatives.
 
-## Trusted gateway with native Dataiku PATs
+## Trusted gateway with forwarded API keys
 
 This mode is for a trusted gateway such as Styr. It separates authentication of
 the gateway from authentication to Dataiku. A Dataiku PAT is never accepted as the
@@ -50,8 +50,10 @@ configured gateway to assert connection ownership; it is not distributed to user
 {
   "server": {"host": "127.0.0.1", "port": 8000, "path": "/mcp"},
   "auth": {
-    "provider": "pat_gateway",
-    "gateway_token": "<unique high-entropy service key, at least 32 characters>"
+    "provider": "gateway",
+    "gateway_token": "<unique high-entropy service key, at least 32 characters>",
+    "credential_header": "X-MCP-API-Key",
+    "identity_header": "X-MCP-Connection"
   },
   "dss_instances": {
     "sandbox": {"url": "https://design.company.example", "instance_type": "design"},
@@ -65,12 +67,19 @@ configure the same key in the gateway's secret store. Expose Headless only throu
 HTTPS. No `delegated_scope`, `delegated_audience`, identity provider, JWT trust
 configuration or Dataiku API key belongs in this server configuration.
 
-The gateway sends on each tool request:
+`credential_header` and `identity_header` are generic, configurable HTTP header
+names. They must be distinct and cannot overwrite service authentication,
+transport or instance-routing headers. Styr uses ordinary API-key delivery plus
+optional service bearer authentication; there is no Dataiku-specific auth type.
+Dataiku-specific behavior is limited to interpreting the supplied API key in its
+SDK and routing to the selected instance.
+
+With the example settings, the gateway sends on each tool request:
 
 - `Authorization: Bearer <gateway service key>`
-- `X-Styr-Connection: <64-character lowercase hex connection identity>`
+- `X-MCP-Connection: <64-character lowercase hex connection identity>`
 - `X-Dataiku-Instance: <exact operator-managed catalog instance name>`
-- `X-Dataiku-Api-Key: <selected user's Dataiku PAT/API key>`
+- `X-MCP-API-Key: <selected user's Dataiku PAT/API key>`
 
 Headless verifies the service key using a constant-time digest comparison,
 validates the connection identity and instance, applies tool policy, and binds
@@ -82,7 +91,7 @@ an arbitrary identity from agent tool arguments.
 
 Missing headers, unknown targets and invalid service credentials fail closed.
 OAuth deployments reject native PAT headers rather than mixing authentication
-paths. PAT mode does not call a token-exchange endpoint. The service key is never
+paths. Gateway API-key mode does not call a token-exchange endpoint. The service key is never
 forwarded to DSS; the PAT is never used as Headless's service bearer token.
 `switch_instance` remains unavailable on request-pinned connections.
 
@@ -119,7 +128,7 @@ and skills, with no bearer header or token provider.
 
 ## Deploy the server
 
-For PAT gateway mode, use the configuration above with a private settings file,
+For gateway mode, use the configuration above with a private settings file,
 HTTPS, a gateway service key, and network access to DSS.
 
 For OAuth deployments, before starting prepare:
@@ -194,7 +203,7 @@ Send the header on every operation in a named gateway connection. A request
 carrying it cannot invoke `switch_instance`. Requests without the header retain
 the existing per-user selection behavior. Selection does not grant permissions:
 the verified MCP identity, token exchange and Dataiku's permissions still apply.
-Use an MCP-audience bearer token on the OAuth path. On the PAT gateway path,
+Use an MCP-audience bearer token on the OAuth path. On the gateway API-key path,
 use the separate service bearer key plus the native API-key header.
 
 ## Distribute the interactive OAuth plugin

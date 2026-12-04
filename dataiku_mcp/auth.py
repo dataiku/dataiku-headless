@@ -31,7 +31,7 @@ logger = logging.getLogger("dataiku-mcp")
 
 
 class GatewayTokenVerifier(TokenVerifier):
-    """Authenticate the gateway independently of its users' native DSS credentials."""
+    """Authenticate a service bearer key independently of forwarded credentials."""
 
     def __init__(self, token: str):
         super().__init__(required_scopes=["mcp.access"])
@@ -44,9 +44,9 @@ class GatewayTokenVerifier(TokenVerifier):
             return None
         return AccessToken(
             token=token,
-            client_id="pat-gateway",
+            client_id="gateway",
             scopes=["mcp.access"],
-            claims={"iss": "urn:dataiku:pat-gateway", "sub": "gateway"},
+            claims={"iss": "urn:mcp:gateway", "sub": "gateway"},
         )
 
 
