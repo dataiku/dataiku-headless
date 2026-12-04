@@ -166,8 +166,18 @@ class EntraAuthConfig(_StrictConfigModel):
         return f"https://login.microsoftonline.com/{self.tenant_id}/oauth2/v2.0/token"
 
 
+class PATGatewayAuthConfig(_StrictConfigModel):
+    provider: Literal["pat_gateway"]
+    gateway_token: Annotated[
+        str,
+        StringConstraints(
+            min_length=32, max_length=512, pattern=r"^[A-Za-z0-9._~+/-]+=*$"
+        ),
+    ] = Field(repr=False)
+
+
 HTTPAuthConfig = Annotated[
-    EntraAuthConfig | GenericOIDCAuthConfig,
+    EntraAuthConfig | GenericOIDCAuthConfig | PATGatewayAuthConfig,
     Field(discriminator="provider"),
 ]
 
@@ -189,10 +199,24 @@ class HTTPDSSInstanceConfig(_DSSInstanceConfig):
         )
 
 
+class PATGatewayDSSInstanceConfig(_DSSInstanceConfig):
+    def to_instance(self, name: str) -> DSSInstance:
+        return DSSInstance(
+            name=name,
+            url=self.url,
+            no_check_certificate=self.no_check_certificate,
+            source="http",
+            description=self.description,
+            instance_type=self.instance_type,
+        )
+
+
 class HTTPConfig(_StrictConfigModel):
     server: HTTPServerConfig
     auth: HTTPAuthConfig
-    dss_instances: dict[NonEmptyString, HTTPDSSInstanceConfig] = Field(min_length=1)
+    dss_instances: dict[
+        NonEmptyString, HTTPDSSInstanceConfig | PATGatewayDSSInstanceConfig
+    ] = Field(min_length=1)
     user_selections: dict[
         NonEmptyString,
         dict[NonEmptyString, NonEmptyString],
@@ -200,6 +224,20 @@ class HTTPConfig(_StrictConfigModel):
 
     @model_validator(mode="after")
     def validate_provider_configuration(self) -> "HTTPConfig":
+        if self.auth.provider == "pat_gateway":
+            if any(
+                not isinstance(instance, PATGatewayDSSInstanceConfig)
+                for instance in self.dss_instances.values()
+            ):
+                raise ValueError(
+                    "PAT gateway instances must not declare delegated token settings"
+                )
+            return self
+        if any(
+            not isinstance(instance, HTTPDSSInstanceConfig)
+            for instance in self.dss_instances.values()
+        ):
+            raise ValueError("delegated_scope is required for OAuth DSS instances")
         interactive_login_enabled = (
             self.auth.interactive_login
             if self.auth.provider == "entra"

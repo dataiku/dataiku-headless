@@ -31,13 +31,31 @@ _http_dss_token: ContextVar[str | None] = ContextVar(
 )
 
 
+_http_api_key: ContextVar[str | None] = ContextVar(
+    "dataiku_mcp_http_api_key", default=None
+)
+
+
+def bind_http_api_key(api_key: str) -> Token:
+    """Bind a native DSS credential only for a trusted gateway request."""
+    return _http_api_key.set(api_key)
+
+
+def reset_http_api_key(token: Token) -> None:
+    _http_api_key.reset(token)
+
+
+def get_http_api_key() -> str | None:
+    return _http_api_key.get()
+
+
 def is_http_request() -> bool:
     """Whether the current tool call has an authenticated HTTP identity."""
     return _http_identity.get() is not None
 
 
 def bind_http_identity(issuer: object, subject: object) -> Token:
-    """Bind the verified OIDC identity for one HTTP tool request."""
+    """Bind the verified HTTP caller identity for one tool request."""
     if (
         not isinstance(issuer, str)
         or not issuer

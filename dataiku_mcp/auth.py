@@ -15,10 +15,13 @@
 """Authentication and Dataiku client creation."""
 
 import logging
+import hashlib
+import hmac
 from urllib.parse import urlparse
 
 import dataikuapi
 import requests
+from fastmcp.server.auth import AccessToken, TokenVerifier
 from dataikuapi.utils import DataikuException
 
 from .config import http, request
@@ -27,14 +30,40 @@ from .executors import run_blocking
 logger = logging.getLogger("dataiku-mcp")
 
 
+class GatewayTokenVerifier(TokenVerifier):
+    """Authenticate the gateway independently of its users' native DSS credentials."""
+
+    def __init__(self, token: str):
+        super().__init__(required_scopes=["mcp.access"])
+        self._token_digest = hashlib.sha256(token.encode()).digest()
+
+    async def verify_token(self, token: str) -> AccessToken | None:
+        if not hmac.compare_digest(
+            hashlib.sha256(token.encode()).digest(), self._token_digest
+        ):
+            return None
+        return AccessToken(
+            token=token,
+            client_id="pat-gateway",
+            scopes=["mcp.access"],
+            claims={"iss": "urn:dataiku:pat-gateway", "sub": "gateway"},
+        )
+
+
 def get_dss_client() -> dataikuapi.DSSClient:
     """Get a Dataiku API client for the currently active instance."""
     current_instance = request.get_pinned_instance()
 
     if request.is_http_request():
+        api_key = request.get_http_api_key()
+        credentials = (
+            {"api_key": api_key}
+            if api_key is not None
+            else {"jwt_bearer_token": request.get_http_dss_token()}
+        )
         client = dataikuapi.DSSClient(
             current_instance.url,
-            jwt_bearer_token=request.get_http_dss_token(),
+            **credentials,
             extra_headers={"X-DKU-Client-Application": "dataiku-headless"},
         )
     elif current_instance.api_ticket is not None:

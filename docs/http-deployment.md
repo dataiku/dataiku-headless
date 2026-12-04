@@ -5,13 +5,17 @@ as a local process on each user's computer. An infrastructure administrator depl
 the MCP server on a host that users can reach, exposes it through HTTPS, and gives
 it network access to one or more Dataiku instances.
 
-The administrator also configures OAuth and a catalog of those Dataiku instances.
-Authenticated users can select an instance from the catalog, but cannot add or
-delete entries. The MCP server does not store Dataiku API keys: it exchanges each
-user's MCP access token for a short-lived token that Dataiku accepts.
+The administrator configures authentication and a catalog of those Dataiku
+instances. A trusted gateway can supply native Dataiku PATs/API keys per request;
+OAuth deployments can exchange user tokens instead. The MCP server does not
+persist provider credentials in either mode. Authenticated callers can select
+catalog instances, but cannot add or delete entries.
 
-Clients can authenticate to the MCP server in two ways:
+Clients can authenticate through three paths:
 
+- **Trusted gateway with native PATs:** the gateway uses a separate service key
+  to authenticate to Headless and sends the selected user's Dataiku PAT in a
+  dedicated header. This requires no identity provider or token exchange.
 - **Interactive login:** the server redirects the user to the identity provider and
   handles the callback. This is the usual mode for interactive agent harnesses such
   as Codex and Claude.
@@ -19,14 +23,14 @@ Clients can authenticate to the MCP server in two ways:
   sends it with each request. This is useful for custom applications that manage
   OAuth themselves.
 
-Both modes produce the same kind of MCP access token and use the same downstream
-token exchange.
+The OAuth paths use downstream token exchange. The PAT gateway path calls DSS
+with the supplied native API key. Stdio continues to work as before.
 
 | | Stdio | Streamable HTTP |
 | --- | --- | --- |
 | Deployment | Local process started by a plugin | Shared remote service |
-| MCP authentication | Local process boundary | OAuth access token |
-| Dataiku authentication | API key | Exchanged user access token |
+| MCP authentication | Local process boundary | Gateway service key or OAuth access token |
+| Dataiku authentication | API key | Per-request PAT or exchanged user access token |
 | Active instance | Process-wide | Selected per authenticated user |
 | Local file operations | Can read/write workstation paths | Cannot access caller workstation paths |
 
@@ -35,7 +39,54 @@ need a caller-supplied local path—such as local CSV export, file upload,
 project-library writes, or local plugin sources—are unavailable. Follow the
 object-specific skill guidance for supported HTTP alternatives.
 
-## How a request reaches Dataiku
+## Trusted gateway with native Dataiku PATs
+
+This mode is for a trusted gateway such as Styr. It separates authentication of
+the gateway from authentication to Dataiku. A Dataiku PAT is never accepted as the
+gateway's MCP bearer credential. The shared service key grants trust to the
+configured gateway to assert connection ownership; it is not distributed to users.
+
+```json
+{
+  "server": {"host": "127.0.0.1", "port": 8000, "path": "/mcp"},
+  "auth": {
+    "provider": "pat_gateway",
+    "gateway_token": "<unique high-entropy service key, at least 32 characters>"
+  },
+  "dss_instances": {
+    "sandbox": {"url": "https://design.company.example", "instance_type": "design"},
+    "production": {"url": "https://automation.company.example", "instance_type": "automation"}
+  }
+}
+```
+
+Generate a dedicated random service key, keep this settings file private, and
+configure the same key in the gateway's secret store. Expose Headless only through
+HTTPS. No `delegated_scope`, `delegated_audience`, identity provider, JWT trust
+configuration or Dataiku API key belongs in this server configuration.
+
+The gateway sends on each tool request:
+
+- `Authorization: Bearer <gateway service key>`
+- `X-Styr-Connection: <64-character lowercase hex connection identity>`
+- `X-Dataiku-Instance: <exact operator-managed catalog instance name>`
+- `X-Dataiku-Api-Key: <selected user's Dataiku PAT/API key>`
+
+Headless verifies the service key using a constant-time digest comparison,
+validates the connection identity and instance, applies tool policy, and binds
+the PAT only for that request. DSS enforces the PAT's permissions. Concurrent
+connections retain independent credentials and targets. The connection identity
+scopes retained MCP state; it is a gateway assertion, not a Dataiku role. Styr
+computes it from the authenticated account and connection ID rather than accepting
+an arbitrary identity from agent tool arguments.
+
+Missing headers, unknown targets and invalid service credentials fail closed.
+OAuth deployments reject native PAT headers rather than mixing authentication
+paths. PAT mode does not call a token-exchange endpoint. The service key is never
+forwarded to DSS; the PAT is never used as Headless's service bearer token.
+`switch_instance` remains unavailable on request-pinned connections.
+
+## How an OAuth request reaches Dataiku
 
 An access token's **audience** identifies the service allowed to accept it. Its
 **scope** describes the access granted to the caller. The token sent to the MCP
@@ -53,7 +104,7 @@ For each Dataiku-backed tool call:
 5. Dataiku verifies the delegated token, maps its subject to a Dataiku user, and
    applies that user's normal Dataiku permissions.
 
-## Choose client authentication
+## Choose OAuth client authentication
 
 For an interactive Codex or Claude deployment, use **interactive login**. Set
 `server.public_url`, configure `auth.interactive_login`, and distribute the
@@ -68,7 +119,10 @@ and skills, with no bearer header or token provider.
 
 ## Deploy the server
 
-Before starting, prepare:
+For PAT gateway mode, use the configuration above with a private settings file,
+HTTPS, a gateway service key, and network access to DSS.
+
+For OAuth deployments, before starting prepare:
 
 - a server with DNS and HTTPS, either directly or through a reverse proxy;
 - network access from that server to every configured Dataiku URL;
@@ -79,7 +133,7 @@ If using a reverse proxy, forward the original scheme and host. Route the whole
 public origin to the MCP server: OAuth metadata, login, callback, consent, and token
 endpoints are served outside the configured MCP path.
 
-Complete the matching identity-provider setup before writing the settings file:
+For the OAuth paths, complete the matching identity-provider setup before writing the settings file:
 [Microsoft Entra ID](#microsoft-entra-id) or
 [generic OIDC and RFC 8693](#generic-oidc-and-rfc-8693). Also complete
 [Dataiku JWT trust](#configure-dataiku-to-trust-delegated-jwts) for every configured
@@ -140,7 +194,8 @@ Send the header on every operation in a named gateway connection. A request
 carrying it cannot invoke `switch_instance`. Requests without the header retain
 the existing per-user selection behavior. Selection does not grant permissions:
 the verified MCP identity, token exchange and Dataiku's permissions still apply.
-Use an MCP-audience bearer token; local stdio API keys are not HTTP access tokens.
+Use an MCP-audience bearer token on the OAuth path. On the PAT gateway path,
+use the separate service bearer key plus the native API-key header.
 
 ## Distribute the interactive OAuth plugin
 

@@ -15,6 +15,7 @@
 """FastMCP server construction, request middleware, and transport startup."""
 
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
@@ -28,7 +29,7 @@ from fastmcp.server.dependencies import get_access_token, get_http_headers
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from mcp.types import CallToolRequestParams
 
-from .auth import exchange_http_token
+from .auth import exchange_http_token, GatewayTokenVerifier
 from .config import http, request, stdio
 from .instance_policy import (
     INSTANCE_MANAGEMENT_POLICY,
@@ -43,8 +44,10 @@ logger = logging.getLogger("dataiku-mcp")
 DSS_INDEPENDENT_TOOL_TAG = "dss-independent"
 
 
-def _http_auth() -> JWTVerifier | MultiAuth:
+def _http_auth() -> JWTVerifier | MultiAuth | GatewayTokenVerifier:
     auth_settings = http.get_auth_settings()
+    if auth_settings.provider == "pat_gateway":
+        return GatewayTokenVerifier(auth_settings.gateway_token)
     direct_token_verifier = JWTVerifier(
         jwks_uri=auth_settings.jwks_uri,
         issuer=auth_settings.issuer,
@@ -94,13 +97,40 @@ class RequestContextMiddleware(Middleware):
         http_identity_reset_token = None
         dss_token_reset_token = None
         pinned_instance_reset_token = None
+        api_key_reset_token = None
 
+        gateway_pat = False
         access_token = get_access_token()
         if access_token is not None:
             claims = access_token.claims
-            http_identity_reset_token = request.bind_http_identity(
-                claims.get("iss"), claims.get("sub")
-            )
+            gateway_pat = claims.get("iss") == "urn:dataiku:pat-gateway"
+            headers = get_http_headers()
+            if gateway_pat:
+                if http.get_auth_settings().provider != "pat_gateway":
+                    raise ValueError(
+                        "PAT gateway identity is not enabled on this server."
+                    )
+                owner = headers.get("x-styr-connection", "")
+                api_key = headers.get("x-dataiku-api-key", "")
+                if (
+                    not re.fullmatch(r"[0-9a-f]{64}", owner)
+                    or not re.fullmatch(r"[!-~]{1,8192}", api_key)
+                    or not headers.get("x-dataiku-instance")
+                ):
+                    raise ValueError(
+                        "PAT gateway requests require connection identity, instance and native credential headers."
+                    )
+                http_identity_reset_token = request.bind_http_identity(
+                    claims["iss"], owner
+                )
+            else:
+                if "x-dataiku-api-key" in headers:
+                    raise ValueError(
+                        "Native credentials require the explicit PAT gateway authentication mode."
+                    )
+                http_identity_reset_token = request.bind_http_identity(
+                    claims.get("iss"), claims.get("sub")
+                )
 
         try:
             instance_name = (
@@ -141,10 +171,15 @@ class RequestContextMiddleware(Middleware):
                     instance.instance_type in SUPPORTED_DSS_INSTANCE_TYPES
                 )
             if access_token is not None and requires_dss_token:
-                dss_token = await exchange_http_token(access_token.token)
-                dss_token_reset_token = request.bind_http_dss_token(dss_token)
+                if gateway_pat:
+                    api_key_reset_token = request.bind_http_api_key(api_key)
+                else:
+                    dss_token = await exchange_http_token(access_token.token)
+                    dss_token_reset_token = request.bind_http_dss_token(dss_token)
             return await call_next(context)
         finally:
+            if api_key_reset_token is not None:
+                request.reset_http_api_key(api_key_reset_token)
             if dss_token_reset_token is not None:
                 request.reset_http_dss_token(dss_token_reset_token)
             if pinned_instance_reset_token is not None:
