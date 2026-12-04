@@ -86,6 +86,10 @@ def get_instances() -> dict[str, DSSInstance]:
 
 def pin_current_instance() -> Token:
     """Snapshot the active instance for the current MCP request."""
+    pinned = _pinned_instance.get()
+    if pinned is not None:
+        # A tool call nested in a code-mode script keeps the script's instance.
+        return _pinned_instance.set(pinned)
     identity = _http_identity.get()
     if identity is None:
         return _pinned_instance.set(stdio.get_current_instance())

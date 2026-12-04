@@ -15,6 +15,7 @@
 """FastMCP server construction, request middleware, and transport startup."""
 
 import logging
+import os
 from pathlib import Path
 from typing import Any
 
@@ -141,6 +142,15 @@ class RequestContextMiddleware(Middleware):
 
 
 mcp = FastMCP("Dataiku", middleware=[RequestContextMiddleware()])
+if os.getenv("DKU_MCP_CODE_MODE") == "1":
+    try:
+        from .code_mode import add_code_mode
+    except ModuleNotFoundError as exc:
+        raise RuntimeError(
+            "DKU_MCP_CODE_MODE=1 needs pydantic-monty, which has no wheel for this platform."
+        ) from exc
+
+    add_code_mode(mcp)
 
 
 def run_stdio_server(settings_path: Path | None = None):
