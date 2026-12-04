@@ -71,7 +71,7 @@ async def list_global_tags(ctx: Context) -> str:
     rows = [
         {
             "name": category.get("name", ""),
-            "applies_to": category.get("appliesTo", []),
+            "applies_to": category.get("appliesTo"),
             "tags": [
                 {"name": tag.get("name", ""), "color": tag.get("color")}
                 for tag in category.get("globalTags") or []

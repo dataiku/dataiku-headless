@@ -241,10 +241,32 @@ def test_list_global_tags_projects_categories_and_excludes_other_settings(monkey
                         {"name": "marketing", "color": None},
                     ],
                 ],
-                ["empty", [], []],
+                ["empty", None, []],
             ],
         }
     }
+
+
+@pytest.mark.parametrize(
+    ("applicability", "expected"),
+    [
+        ({}, None),
+        ({"appliesTo": None}, None),
+        ({"appliesTo": []}, []),
+        ({"appliesTo": ["PROJECT"]}, ["PROJECT"]),
+    ],
+)
+def test_list_global_tags_preserves_unspecified_and_explicit_applicability(
+    monkeypatch, applicability, expected
+):
+    _install_client(
+        monkeypatch,
+        {"globalTagsCategories": [{"name": "category", **applicability}]},
+    )
+
+    result = json.loads(asyncio.run(general_settings.list_global_tags(FakeContext())))
+
+    assert _rows(result["global_tag_categories"])[0]["applies_to"] == expected
 
 
 @pytest.mark.parametrize(
