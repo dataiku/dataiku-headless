@@ -51,6 +51,39 @@ _SPARK_DETAIL_COLUMNS = [
 ]
 
 
+@mcp.tool(
+    meta=ADMIN_POLICY,
+    title="List Global Tags",
+    annotations={
+        "readOnlyHint": True,
+        "destructiveHint": False,
+        "openWorldHint": False,
+    },
+)
+async def list_global_tags(ctx: Context) -> str:
+    """Inspect instance-wide tag categories, applicable object types, and tag colors. Admin only."""
+    await require_admin()
+    await ctx.info("Listing Dataiku global tags...")
+    settings = await run_blocking(
+        lambda: get_dss_client().get_general_settings().get_raw()
+    )
+    categories = settings.get("globalTagsCategories") or []
+    rows = [
+        {
+            "name": category.get("name", ""),
+            "applies_to": category.get("appliesTo", []),
+            "tags": [
+                {"name": tag.get("name", ""), "color": tag.get("color")}
+                for tag in category.get("globalTags") or []
+            ],
+        }
+        for category in categories
+    ]
+    return compact_json(
+        {"global_tag_categories": columnar(rows, ["name", "applies_to", "tags"])}
+    )
+
+
 def _redact_properties(properties: list[dict]) -> list[dict]:
     """Return settings properties while withholding values marked as secret."""
     return [

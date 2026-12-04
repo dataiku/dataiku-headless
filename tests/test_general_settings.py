@@ -16,6 +16,9 @@
 
 import asyncio
 import json
+import threading
+
+import pytest
 
 from dataiku_mcp.tools import general_settings
 
@@ -202,3 +205,81 @@ def test_list_configuration_tools_handle_missing_settings(monkeypatch):
 
     assert container_result["container_exec_configs"]["rows"] == []
     assert spark_result["spark_configs"]["rows"] == []
+
+
+def test_list_global_tags_projects_categories_and_excludes_other_settings(monkeypatch):
+    admin_calls = _install_client(
+        monkeypatch,
+        {
+            "unrelatedSecret": "must-not-return",
+            "globalTagsCategories": [
+                {
+                    "name": "department",
+                    "appliesTo": ["PROJECT", "DATASET"],
+                    "globalTags": [
+                        {"name": "engineering", "color": "#0f6d82", "extra": "hidden"},
+                        {"name": "marketing"},
+                    ],
+                },
+                {"name": "empty", "globalTags": []},
+            ],
+        },
+    )
+
+    result = json.loads(asyncio.run(general_settings.list_global_tags(FakeContext())))
+
+    assert admin_calls == [True]
+    assert result == {
+        "global_tag_categories": {
+            "columns": ["name", "applies_to", "tags"],
+            "rows": [
+                [
+                    "department",
+                    ["PROJECT", "DATASET"],
+                    [
+                        {"name": "engineering", "color": "#0f6d82"},
+                        {"name": "marketing", "color": None},
+                    ],
+                ],
+                ["empty", [], []],
+            ],
+        }
+    }
+
+
+@pytest.mark.parametrize(
+    "raw", [{}, {"globalTagsCategories": []}, {"globalTagsCategories": None}]
+)
+def test_list_global_tags_handles_no_categories(monkeypatch, raw):
+    _install_client(monkeypatch, raw)
+    result = json.loads(asyncio.run(general_settings.list_global_tags(FakeContext())))
+    assert result["global_tag_categories"]["rows"] == []
+
+
+def test_list_global_tags_requires_admin_before_reading_settings(monkeypatch):
+    async def deny():
+        raise PermissionError("Admin required")
+
+    monkeypatch.setattr(general_settings, "require_admin", deny)
+    monkeypatch.setattr(
+        general_settings,
+        "get_dss_client",
+        lambda: pytest.fail("Must not read settings after permission denial"),
+    )
+
+    with pytest.raises(PermissionError, match="Admin required"):
+        asyncio.run(general_settings.list_global_tags(FakeContext()))
+
+
+def test_list_global_tags_runs_sdk_off_event_loop_and_propagates_failure(monkeypatch):
+    _install_client(monkeypatch, {})
+    event_loop_thread = threading.get_ident()
+
+    def failing_client():
+        assert threading.get_ident() != event_loop_thread
+        raise RuntimeError("Settings unavailable")
+
+    monkeypatch.setattr(general_settings, "get_dss_client", failing_client)
+
+    with pytest.raises(RuntimeError, match="Settings unavailable"):
+        asyncio.run(general_settings.list_global_tags(FakeContext()))

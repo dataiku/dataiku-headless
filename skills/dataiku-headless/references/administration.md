@@ -18,4 +18,4 @@ direct MCP tools. Permissions vary by operation; follow the matching guide.
 | Inspect, create, update, or delete code environments | `./administration/code-environments.md` |
 | Discover store plugins, manage installed plugins, or prepare their managed code environments | `./administration/plugins.md` |
 | Create, extend, test, or package a Dataiku plugin from local source | `./plugin-development.md` |
-| Inspect container execution or Spark configurations | `./administration/general-settings.md` |
+| Inspect global tags, container execution, or Spark configurations | `./administration/general-settings.md` |

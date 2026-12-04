@@ -54,7 +54,7 @@ Your work lives in Dataiku, where you can review and continue it.
 - **Monitor:** review pipeline runs, agent evaluation results, and API service
   health, and test deployed API endpoints.
 - **Manage and customize your Dataiku environment:** inspect connections, organize projects, manage
-  code environments, develop plugins, and manage users.
+  code environments, inspect global tags, develop plugins, and manage users.
 
 Build in a Dataiku Design environment, then publish and deploy to configured
 production environments (Automation nodes and API infrastructures) through the  Deployer. Headless lets you work across
