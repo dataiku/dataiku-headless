@@ -25,4 +25,4 @@ To set code-environment Spark Kubernetes image targets, follow [Code Environment
 
 Use `list_global_tags` to read the global tag definitions from General Settings. The `global_tag_categories` table has columns `name`, `applies_to` (Dataiku object types), and `tags` (name/color pairs). Empty categories are retained; an instance without configured categories returns an empty table.
 
-Missing or null `appliesTo` is returned as `applies_to: null` (unspecified), distinct from an explicit `[]`. Do not interpret `null` as applying to no object types; the category creation API defaults omitted applicability to all available types.
+If `applies_to` is `null`, the object types weren't specified, so don't rule out the tag. Categories created without this setting apply to all available object types.
