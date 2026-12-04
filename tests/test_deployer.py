@@ -382,7 +382,7 @@ def test_update_logs_preserve_ordinary_entries_and_apply_shared_redaction():
     ]
     result = deployer._redact_deployer_logs(lines)
     assert result[:2] == lines[:2]
-    assert result[2] == "https://example.com/path"
+    assert result[2] == "https://__DATAIKU_REDACTED__@example.com/path"
     assert deployer._redact_deployer_logs(["Ordinary entry"]) == ["Ordinary entry"]
 
 

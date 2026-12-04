@@ -11,7 +11,7 @@ Use these tools for instance-level Dataiku user administration. `list_users` wor
 
 1. Use `list_users` to return all users, or filter by login, display name, or group membership to identify the exact login. Multiple requested groups use any-of matching. Administrators can also search email. When filtering users by group membership, first read `./groups.md` for the group-listing workflow and use the exact returned group names; never make up group names.
 2. Before creating a user or updating its `groups`, read `./groups.md` for the group-listing workflow and use the exact returned group names; never make up group names.
-3. Before creating a user or changing its `profile`, read `./licensing.md` for the workflow to identify valid profile names.
+3. Before creating a user or changing its `profile`, follow the [licensing workflow](./licensing.md) to get the profiles offered on this instance. Choose the returned profile that fits the user’s work using [Dataiku’s user profile descriptions](https://doc.dataiku.com/dss/latest/security/user-profiles.html).
 4. Before updating or deleting, confirm the exact login and current core settings from an administrator-visible matching row.
 5. Use `create_user`, `update_user`, or `delete_user` for the requested change.
 6. Verify the result with `list_users` using the exact login as the search value.

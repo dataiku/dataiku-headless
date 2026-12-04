@@ -91,6 +91,8 @@ skills that guide the assistant through inspection, building, and verification.
 Cobuild handles changes to project logic. You can return to an ongoing Cobuild
 conversation, answer its questions, and review the resulting project.
 
+On a Govern profile, use the shared operation tools over stdio to inspect and manage governed assets and signoffs. Administrators can also check licensed profiles and capacity before assigning a user profile.
+
 For detailed workflows, see the [agent skill guide](skills/dataiku-headless/SKILL.md).
 
 If your organization provides a custom Dataiku Headless plugin, follow its
