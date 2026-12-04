@@ -1,20 +1,18 @@
 ---
 name: dataiku-headless-setup
-description: Set up Dataiku Headless after plugin installation. Use when the user asks to install, set up, connect, configure, or repair Dataiku Headless; when its MCP tools are unavailable; or when uv may be missing. Check the runtime, offer the official platform installer with explicit approval, then configure and verify a Dataiku instance.
+description: Set up Dataiku Headless after plugin installation. Use when the user asks to install, set up, connect, configure, or repair Dataiku Headless; when its MCP tools are unavailable; or when uv may be missing. Check the runtime, read the official uv installation instructions and offer installation with explicit approval, then configure and verify a Dataiku instance.
 ---
 
 # Set Up Dataiku Headless
 
-Bring a new or broken plugin installation to a verified Dataiku connection. A request to set up Dataiku Headless is not approval to install software: obtain explicit approval immediately before running an installer.
+Bring a new or broken plugin installation to a verified Dataiku connection. A request to set up Dataiku Headless is not approval to install software: obtain explicit approval immediately before running an installer or update command.
 
 ## Workflow
 
 1. First run `list_instances`. If it succeeds, the local plugin and runtime are already available; skip directly to instance configuration and verification below (step 8).
 2. If the Dataiku MCP tools are unavailable, check the runtime. Run `uv --version` when local commands are available; ask the user to run it only when they are not. Dataiku Headless requires uv 0.12.0 or later.
-3. If uv is missing or too old, explain briefly that it supplies the isolated Python runtime and pinned dependencies used by the local MCP server. Detect the operating system and offer the matching official Astral installer:
-   - macOS or Linux: `curl -LsSf https://astral.sh/uv/install.sh | sh`
-   - Windows PowerShell: `powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"`
-4. Obtain explicit approval, run only the selected installer, and verify with `uv --version`. Do not substitute a third-party package manager or edit shell startup files unless the user asks.
+3. If uv is missing or too old, explain briefly that it supplies the isolated Python runtime and pinned dependencies used by the local MCP server. Detect the operating system and read [Astral's standalone installer instructions](https://docs.astral.sh/uv/getting-started/installation/#standalone-installer). Use the instructions for the detected platform (macOS/Linux or Windows PowerShell). For an existing uv installation that is too old, use [Astral's upgrade instructions](https://docs.astral.sh/uv/getting-started/installation/#upgrading-uv) for its installation method.
+4. Use Astral's installation or upgrade guidance to select the appropriate command for the detected platform. For an existing installation, preserve its installation method; if Astral delegates upgrading to a package manager, follow that package manager's upgrade mechanism. Explain what it will do, show the exact command, and obtain explicit user approval immediately before running it. Run only the approved command, then verify with `uv --version`. Do not manually edit shell startup files without explicit approval. If documentation access or local execution is unavailable, explain the limitation and give the user the relevant link and next step.
 5. If the current agent process cannot see the newly installed executable, use the installer's reported location to confirm it exists, then ask the user to fully restart or reload the agent. Stop and resume setup in the new session; the already-running MCP process cannot repair its own launch environment.
 6. Once uv is suitable, warm the runtime by running the server once with stdin closed. Locate the absolute path of this `SKILL.md`; the plugin root is its ancestor containing both `skills/` and `runtime/` (this file is at `<plugin_root>/skills/dataiku-headless-setup/SKILL.md`). Do not assume the current working directory is the plugin root.
    - macOS or Linux: `uv run --quiet --locked --script "<plugin_root>/runtime/run_mcp.py" --transport stdio < /dev/null`

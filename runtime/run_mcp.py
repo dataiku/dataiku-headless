@@ -35,8 +35,7 @@ project install:
     uv run --quiet --locked --script runtime/run_mcp.py --transport stdio
     uv run --quiet --locked --script runtime/run_mcp.py --transport http
 
-The plugin manifests invoke this script directly through uv. ``runtime/launcher.sh``
-is retained as inactive legacy code for a possible future fallback path.
+The plugin manifests invoke this script directly through uv.
 
 uv installs the committed ``runtime/run_mcp.py.lock`` resolution into a cached,
 isolated environment on the first launch and reuses it afterwards. ``--locked``
