@@ -1,6 +1,6 @@
 ---
 name: recipes
-description: Understand and inspect Dataiku recipes, then use grounded context for Cobuild recipe work. Use when selecting a recipe type, inspecting an existing recipe, or planning a Flow transformation.
+description: Understand and inspect Dataiku recipes, then provide relevant context for Cobuild recipe work. Use when inspecting an existing recipe or requesting a Flow transformation.
 ---
 
 # Recipes
@@ -13,7 +13,7 @@ A recipe is a Flow transformation that consumes one or more project objects and 
 
 Recipe configuration defines its inputs and outputs, transformation behavior, and dependencies in the Flow. Running a recipe creates a job whose outputs should be validated before dependent work continues.
 
-Choose the recipe family before asking Cobuild to create or change a recipe:
+Use recipe families to understand existing assets. For new transformations, describe the intended behavior and let Cobuild select the appropriate recipe types:
 
 - **Data prep** recipes clean, combine, reshape, filter, or move data.
 - **ML** recipes generate features, score data, or evaluate model outputs.
@@ -29,7 +29,7 @@ A recipe's outputs must fit the surrounding Flow. Inspect input schemas and exis
 1. Use `list_recipes` to discover recipes, then use `get_recipe_settings` to inspect a selected recipe's type, inputs, outputs, and configuration.
 2. Use `get_flow_graph` when upstream/downstream context, dependencies, or Flow placement matters.
 3. Inspect input and output datasets when schema, data shape, storage, or sample values affect the transformation.
-4. Read the matching recipe-family reference before interpreting a type-specific configuration or describing a new recipe to Cobuild.
+4. Read the matching recipe-family reference when interpreting type-specific configuration. For new work, provide the goal and relevant context to Cobuild without choosing recipe types or configuration fields in advance, unless required by the user or a verified constraint.
 5. Read supporting guides when the selected recipe depends on managed folders, models, LLMs, Knowledge Banks, agents, code environments, project libraries, or connections.
 6. If the request only changes where an existing recipe runs, use `./container-execution.md`. This is a narrow direct-write exception and does not require Cobuild.
 7. Route all other recipe creation, editing, and wiring through `./cobuild.md`.
@@ -47,8 +47,8 @@ A recipe's outputs must fit the surrounding Flow. Inspect input schemas and exis
 
 ## Shared References
 
-- Read the [Dataiku formula language reference](./recipes/shared/dataiku_formula_language.md) when a recipe uses or needs a formula expression.
-- Read the [prepare processor catalog](./recipes/shared/prepare_processors_overview.md) when inspecting or requesting a `prepare` recipe.
+- Read the [Dataiku formula language reference](./recipes/shared/dataiku_formula_language.md) when interpreting an existing formula or checking an explicitly requested expression. Let Cobuild choose expressions for new work.
+- Read the [prepare processor catalog](./recipes/shared/prepare_processors_overview.md) when interpreting existing Prepare steps. Let Cobuild choose processors for new work.
 
 ## Supporting Context
 

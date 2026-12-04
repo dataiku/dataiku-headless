@@ -53,15 +53,29 @@ Do not use this guide when:
 
 ## Prompt Guidance
 
-- Unless the user explicitly requests otherwise, keep each turn to one coherent unit of work. For example, creating a recipe, adding descriptions to a number of objects, editing a Wiki. The intention here is to not submit large, monolithic instructions to Cobuild that cover many actions at once.
+Treat Cobuild as the Dataiku implementation expert. Your role is to convey the user's intent, supply relevant context, and independently check the result. Cobuild chooses how to implement the work within the user's requirements and this skill's operating rules.
+
+- Write in plain language, starting with the desired outcome or question. Include the relevant existing object names, inputs, expected output behavior, and required constraints.
+- Preserve the user's explicit requirements, including names, titles, formats, and implementation choices they actually requested. Add technical instructions only when a verified constraint requires them, and explain the reason.
+- Leave recipe types, intermediate assets, formulas, processors, engine choices, and configuration fields to Cobuild unless required above. Inspection should inform the request without turning it into a step-by-step implementation plan.
+- Distinguish verified facts from interpretations and suggestions. A field in raw settings may be inactive or apply only in another mode; do not turn its apparent meaning into a requirement to preserve or enforce. Ask Cobuild to assess uncertain behavior when it matters.
+- For troubleshooting or analysis, describe the question, observed symptoms, and supporting evidence. Label suspected causes and possible fixes as hypotheses for Cobuild to assess.
+- Keep each turn focused on one coherent outcome, such as enriching a dataset or investigating missing matches. An outcome may require several assets; let Cobuild determine those steps. Split larger work into meaningful milestones rather than prescribing each recipe separately.
 - Large transformations may hit Cobuild's server-side time cap and end mid-turn. After a timed-out turn, inspect the project to see what was actually created, then re-issue instructions covering only the remaining work.
-- Include the user's explicit requirements in the instruction, using their wording for names, titles, and formats, and avoid narrowing, deferring, or substituting what was asked for without checking with the user.
-- Prefer explicit Dataiku object names in prompts.
-- For creation requests, describe the intended asset, inputs, outputs, and constraints clearly.
-- If Cobuild needs project context, mention the relevant datasets, recipes, folders, models, dashboards, or other assets directly by name.
-- For existing assets, include the configuration and constraints discovered through the relevant guide.
+- For existing assets, describe the requested change and relevant behavior to preserve. Include only configuration details needed to explain the task or a verified constraint.
+- If Cobuild's findings conflict with an assumption you supplied, reassess that assumption against the user's intent and the evidence before insisting on a particular solution.
 - Prefer verifying results by reading the project directly (for example `./dashboards.md` and `./datasets.md`) over asking Cobuild to verify its own work.
 - When the request touches project library source, state the destination path chosen per `./project-libraries.md`.
+
+### Examples
+
+The names below are illustrative; use discovered object names in real requests.
+
+| Task | Avoid | Prefer |
+| --- | --- | --- |
+| Change an existing join | "Remove the second condition, set maxMatches to 1, and rewrite the selected-column configuration." | "In `enrich_orders`, match on customer ID only; status should no longer be a matching condition. Preserve the other behavior." |
+| Create a summary | "Create a Prepare recipe, then a Group recipe, with these intermediate datasets and formulas." | "Using `orders`, create a monthly sales summary by region, with total revenue and order count." |
+| Investigate missing data | "The join is wrong. Switch it to LEFT and add a deduplication step." | "Some orders have no customer details after enrichment. Investigate why and explain what should change." |
 
 ## Preferred Tools
 
