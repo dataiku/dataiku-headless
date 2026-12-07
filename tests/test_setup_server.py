@@ -19,6 +19,8 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from types import SimpleNamespace
+
 import pytest
 from requests.exceptions import SSLError
 
@@ -569,32 +571,26 @@ def test_connection_probe_uses_correct_sdk_credential_and_bounded_request(
     assert closed == [True]
 
 
-@pytest.mark.parametrize("instance_type", ["agent-management"])
-@pytest.mark.parametrize("attempt_test", [False, True])
-def test_unsupported_profile_can_be_saved_without_test(
-    manager, monkeypatch, instance_type, attempt_test
-):
-    def unexpected_probe(*args, **kwargs):
-        pytest.fail("Unsupported profiles must not contact DSS")
-
+def test_agent_management_requires_product_connection_test(manager, monkeypatch):
+    calls = []
+    client = SimpleNamespace(
+        _session=SimpleNamespace(request=lambda *a, **k: None, close=lambda: None),
+        get_auth_info=lambda: {},
+        list_platforms=lambda: calls.append("platforms"),
+    )
     monkeypatch.setattr(setup_server, "_test_connection", _test_connection)
-    monkeypatch.setattr(setup_server.dataikuapi, "DSSClient", unexpected_probe)
-    monkeypatch.setattr(setup_server.dataikuapi, "GovernClient", unexpected_probe)
-    form = candidate(instance_type=instance_type)
-    if attempt_test:
-        status, result = post(manager, action="test", **form)
-        assert status == 400
-        assert "unavailable" in result["error"]
-        assert manager.validated_connection is None
-    status, result = post(manager, action="save", **form)
+    monkeypatch.setattr(
+        setup_server.dataikuapi, "AgentManagementClient", lambda *a, **k: client
+    )
+    form = candidate(instance_type="agent-management")
+    assert post(manager, action="save", **form)[0] == 400
+    status, tested = post(manager, action="test", **form)
     assert status == 200
-    assert result["state"]["connections"][0]["instance_type"] == instance_type
-    assert result["state"]["supported_instance_types"] == [
-        "automation",
-        "deployer",
-        "design",
-        "govern",
-    ]
+    assert calls == ["platforms"]
+    assert (
+        post(manager, action="save", validation_id=tested["validation_id"], **form)[0]
+        == 200
+    )
 
 
 @pytest.mark.parametrize(

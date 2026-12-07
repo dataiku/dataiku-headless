@@ -1,0 +1,264 @@
+# Copyright 2026 Dataiku SAS
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+
+"""Exercise public SDK methods at the HTTP boundary, without a live server."""
+
+import asyncio
+import json
+import threading
+from types import SimpleNamespace
+from dataclasses import replace
+from urllib.parse import urlsplit
+import pytest
+import requests
+from dataiku_mcp import auth
+from dataiku_mcp.config import request
+from dataiku_mcp.operations.catalog import _AGENT_MANAGEMENT_OPERATIONS
+from dataiku_mcp.operations.handlers import agent_management as am
+from tests.test_instance_policy import _instance
+
+SECRET = "test-secret"
+
+
+@pytest.fixture
+def boundary(monkeypatch):
+    monkeypatch.setattr(
+        request, "get_pinned_instance", lambda: _instance("agent-management")
+    )
+    monkeypatch.setattr(request, "is_http_request", lambda: False)
+    calls = []
+    main = threading.get_ident()
+
+    def send(session, prepared, **kw):
+        assert threading.get_ident() != main
+        calls.append(prepared)
+        path = urlsplit(prepared.url).path
+        payload = {"id": "created", "password": SECRET}
+        if path.endswith("/instance-info"):
+            payload = {"nodeType": "DESIGN", "dssVersion": "15.3"}
+        elif path.endswith("/auth/info"):
+            payload = {"authIdentifier": "caller"}
+        elif "/connections/" in path:
+            payload = {}
+        elif "/users/" in path or "/groups/" in path:
+            payload = []
+        elif path.endswith("/executors"):
+            payload = {"executors": []}
+        elif path.endswith("/platforms"):
+            payload = [] if prepared.method == "GET" else {"id": "created"}
+        elif path.endswith("/agents/search"):
+            payload = {"agents": [], "facets": {}}
+        elif path.endswith("/operations/search"):
+            payload = {"operations": [], "hasMore": True}
+        elif path.endswith("/alerts/search"):
+            payload = {"alerts": [], "hasMore": True}
+        elif path.endswith("/history"):
+            payload = {"entries": [], "hasMore": True}
+        elif "applicable-alert-configurations" in path:
+            payload = []
+        elif path.endswith("/alert-configurations"):
+            payload = [] if prepared.method == "GET" else {"id": "created"}
+        elif "/alert-configurations/" in path:
+            payload = {
+                "id": "config",
+                "subjectId": "metric",
+                "name": "original",
+                "evaluationSettings": {},
+            }
+        elif path.endswith("/settings"):
+            payload = {
+                "fetchedRevision": "revision-from-read",
+                "configuration": {"displayName": "old", "password": SECRET},
+                "permissions": [],
+            }
+            if prepared.method == "PUT":
+                payload = json.loads(prepared.body)
+        elif path.endswith("/risk-exposure"):
+            payload = {
+                "exposure": {
+                    "agents": [{"key": "p:a"}],
+                    "riskExposures": [{"agentKey": "p:a"}],
+                }
+            }
+        elif "risk-taxonomy" in path:
+            payload = {"taxonomy": {}, "fetchedRevision": "r"}
+        elif "risk-assessment" in path:
+            payload = {
+                "assessment": {"associatedRisks": [], "evidence": [{"id": "retained"}]},
+                "fetchedRevision": "r",
+            }
+        elif (
+            "/metrics/" in path
+            or path.endswith("/metrics")
+            or path.endswith("/uptime-results")
+            or path.endswith("/tags")
+        ):
+            payload = []
+        elif path.endswith("/evaluate-alerts"):
+            payload = {"queuedAgentCount": 2}
+        elif "/actions/" in path:
+            payload = {"operation": {"id": "task"}}
+        elif path.endswith("/result"):
+            payload = {"result": {"value": 0}, "logs": [SECRET]}
+        response = requests.Response()
+        response.status_code = 200
+        response._content = json.dumps(payload).encode()
+        return response
+
+    monkeypatch.setattr(requests.Session, "send", send)
+    return calls
+
+
+@pytest.mark.parametrize(
+    "operation", _AGENT_MANAGEMENT_OPERATIONS, ids=lambda o: o.operation_id
+)
+def test_public_sdk_boundary(boundary, operation):
+    result = asyncio.run(operation.handler(**operation.validate(operation.example)))
+    assert boundary
+    assert SECRET not in json.dumps(result, default=str)
+
+
+@pytest.mark.parametrize("kind", ["key", "ticket", "http"])
+def test_native_client_preserves_auth_tls(monkeypatch, kind):
+    instance = replace(
+        _instance("agent-management"),
+        api_key=SECRET if kind == "key" else None,
+        api_ticket=SECRET if kind == "ticket" else None,
+        encrypted_rpc_cert_path="/test/ca.pem",
+    )
+    monkeypatch.setattr(request, "get_pinned_instance", lambda: instance)
+    monkeypatch.setattr(request, "is_http_request", lambda: kind == "http")
+    monkeypatch.setattr(request, "get_http_dss_token", lambda: SECRET)
+    c = auth.get_agent_management_client()
+    assert c._session.verify == "/test/ca.pem"
+    assert (
+        c.api_key
+        if kind == "key"
+        else c.internal_ticket
+        if kind == "ticket"
+        else c.jwt_bearer_token
+    ) == SECRET
+
+
+def test_disable_never_permits_irreversible_action(boundary):
+    result = asyncio.run(am.start_disable_agent("p", "a"))
+    assert "allowDestructive=False" in boundary[-1].url
+    assert result["operation_id"] == "task"
+
+
+def test_agent_rename_preserves_hidden_configuration(boundary):
+    asyncio.run(am.update_agent_settings("p", "a", "r", {"displayName": "new"}))
+    body = json.loads(boundary[-1].body)
+    assert body["configuration"] == {"displayName": "new", "password": SECRET}
+    assert body["fetchedRevision"] == "r"
+
+
+def test_monitoring_defaults_are_inactive(boundary):
+    asyncio.run(am.setup_monitoring("p", "a"))
+    body = json.loads(boundary[-1].body)
+    assert body["runFirstFetch"] is False
+    assert body["includeInUptimeTests"] is False
+
+
+def test_empty_evaluation_filter_requires_explicit_scope():
+    with pytest.raises(ValueError, match="scope"):
+        asyncio.run(am.evaluate_alerts())
+
+
+def test_alert_subject_is_immutable():
+    with pytest.raises(ValueError, match="subjectId"):
+        asyncio.run(
+            am.update_alert_configuration(
+                am.AlertScope(level="global"), "id", {"subjectId": "new"}
+            )
+        )
+
+
+def test_risk_join_survives_redaction(boundary):
+    result = asyncio.run(am.get_risk_exposure())
+    assert result["agents"][0]["agentKey"] == result["riskExposures"][0]["agentKey"]
+
+
+def test_assessment_edit_retains_other_risks_and_evidence(monkeypatch):
+    from dataikuapi.agentmanagement.risk import RiskAssessment
+
+    saved = []
+    raw = {
+        "fetchedRevision": "r",
+        "assessment": {
+            "associatedRisks": [
+                {"riskId": "risk", "likelihood": 1, "controls": [{"evidenceId": "e"}]},
+                {"riskId": "other", "impact": 2},
+            ],
+            "evidence": [{"id": "e"}],
+        },
+    }
+    client = SimpleNamespace(
+        _perform_json=lambda *a, **kw: saved.append(kw["files"]) or raw
+    )
+    assessment = RiskAssessment(client, "p", "a", raw)
+    sdk = SimpleNamespace(
+        get_agent=lambda *a: SimpleNamespace(get_risk_assessment=lambda: assessment)
+    )
+    monkeypatch.setattr(am, "get_agent_management_client", lambda: sdk)
+    asyncio.run(
+        am.update_risk_assessment("p", "a", "r", [{"riskId": "risk", "likelihood": 3}])
+    )
+    data = json.loads(saved[0][0][1][1])
+    assert data["evidence"] == [{"id": "e"}]
+    assert data["associatedRisks"][0]["controls"] == [{"evidenceId": "e"}]
+    assert data["associatedRisks"][1] == {"riskId": "other", "impact": 2}
+
+
+def test_failure_is_sanitized_without_retry(monkeypatch):
+    from dataikuapi.utils import DataikuException
+
+    calls = []
+
+    def fail():
+        calls.append(1)
+        raise DataikuException(SECRET)
+
+    monkeypatch.setattr(am, "get_agent_management_client", fail)
+    with pytest.raises(RuntimeError) as error:
+        asyncio.run(am.list_platforms())
+    assert SECRET not in str(error.value)
+    assert calls == [1]
+
+
+def test_filter_facets_use_sdk_builders():
+    selection = am.AgentSelection(
+        platform_ids=["p"], ownership=["mine"], dynamic_fields={"region": ["west"]}
+    )
+    sdk = selection.to_sdk()
+    assert sdk._as_dict()["platformName"] == ["p"]
+
+
+@pytest.mark.parametrize(
+    "changes", [{"id": "new"}, {"type": "new"}, {"fetchedRevision": "r"}]
+)
+def test_platform_identity_cannot_be_patched(boundary, changes):
+    with pytest.raises(ValueError):
+        asyncio.run(am.update_platform_settings("p", changes, "r"))
+    assert not boundary
+
+
+def test_http_agent_management_status_exchanges_token(monkeypatch):
+    from tests.test_http_middleware import _call_middleware
+
+    events = _call_middleware(
+        monkeypatch, "get_current_instance", instance_type="agent-management"
+    )
+    assert ("exchange", "mcp-token") in events

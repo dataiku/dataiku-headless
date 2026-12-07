@@ -60,6 +60,13 @@ def get_dss_client(
     return client
 
 
+def get_agent_management_client() -> dataikuapi.AgentManagementClient:
+    """Reuse the pinned DSS transport for Agent Management."""
+    if request.get_pinned_instance().instance_type != "agent-management":
+        raise ValueError("Select an agent-management profile")
+    return get_dss_client().get_agent_management_client()
+
+
 def get_govern_client() -> dataikuapi.GovernClient:
     """Construct a Govern client with the pinned profile’s request credentials."""
     instance = request.get_pinned_instance()

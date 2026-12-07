@@ -66,7 +66,7 @@ def _allowed(tool_name):
     if tool_name in INSTANCE_TOOLS:
         return set(get_args(InstanceType))
     if tool_name in EXPECTED_TOOLS_BY_MODULE["operations"]:
-        return {"deployer", "govern"}
+        return {"deployer", "govern", "agent-management"}
     if tool_name in PROJECT_EDIT_TOOLS:
         return {"design"}
     return {"design", "automation"}
@@ -189,24 +189,23 @@ def test_mcp_allowed_read_and_recovery_after_denial(monkeypatch, instance_type):
     assert calls == [instance_type]
 
 
-@pytest.mark.parametrize("instance_type", ["agent-management"])
-def test_mcp_unsupported_status_needs_no_client(monkeypatch, instance_type):
+def test_agent_management_status_probes_product(monkeypatch):
+    monkeypatch.setattr(
+        request, "get_pinned_instance", lambda: _instance("agent-management")
+    )
     from dataiku_mcp.tools import instances
 
-    monkeypatch.setattr(stdio, "_current_instance", _instance(instance_type))
-    monkeypatch.setattr(
-        instances, "get_dss_client", lambda: pytest.fail("No SDK call is allowed")
+    monkeypatch.setattr(stdio, "_current_instance", _instance("agent-management"))
+    client = SimpleNamespace(
+        list_platforms=lambda: [],
+        get_instance_info=lambda: SimpleNamespace(
+            raw={"nodeType": "DESIGN", "dssVersion": "15.3"}
+        ),
     )
-
-    async def dispatch():
-        async with Client(mcp) as client:
-            result = await client.call_tool("get_current_instance", {})
-            data = json.loads(result.content[0].text)
-            assert data["connection_status"] == "unsupported"
-            assert "dataiku_version" not in data
-            assert "private-key" not in result.content[0].text
-
-    asyncio.run(dispatch())
+    monkeypatch.setattr(instances, "get_agent_management_client", lambda: client)
+    data = json.loads(asyncio.run(instances.get_current_instance(None)))
+    assert data["connection_status"] == "connected"
+    assert data["dataiku_version"] == "15.3"
 
 
 @pytest.mark.parametrize(

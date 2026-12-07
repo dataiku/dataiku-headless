@@ -240,7 +240,7 @@ def test_http_unknown_tool_fails_without_token_exchange(
     ]
 
 
-@pytest.mark.parametrize("instance_type", ["govern", "agent-management"])
+@pytest.mark.parametrize("instance_type", ["govern"])
 def test_http_unsupported_current_instance_skips_exchange(monkeypatch, instance_type):
     events = _call_middleware(
         monkeypatch, "get_current_instance", instance_type=instance_type

@@ -92,7 +92,9 @@ Cobuild handles changes to project logic and can edit files in authorized manage
 folders. You can return to an ongoing Cobuild conversation, answer its questions,
 and review the resulting project.
 
-On a Govern profile, use the shared operation tools over stdio to inspect and manage governed assets and signoffs. Administrators can also check licensed profiles and capacity before assigning a user profile.
+On an Agent Management profile, use the shared operation tools over stdio or delegated HTTP for inventory, monitoring, alerts, risk assessments and reversible remote activation. Project authoring, evidence transfers and broad administration writes are not exposed on this profile.
+
+On a Govern profile, use the shared operation tools over stdio to inspect and manage governed assets and signoffs.
 
 For detailed workflows, see the [agent skill guide](skills/dataiku-headless/SKILL.md).
 

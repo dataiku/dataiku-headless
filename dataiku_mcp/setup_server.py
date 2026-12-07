@@ -195,6 +195,8 @@ def _test_connection(values: dict) -> None:
         factory = (
             dataikuapi.GovernClient
             if values["instance_type"] == "govern"
+            else dataikuapi.AgentManagementClient
+            if values["instance_type"] == "agent-management"
             else dataikuapi.DSSClient
         )
         client = factory(
@@ -205,11 +207,17 @@ def _test_connection(values: dict) -> None:
         )
         client._session.request = partial(client._session.request, timeout=15)
         client.get_auth_info()
+        if values["instance_type"] == "agent-management":
+            client.list_platforms()
         if values["instance_type"] == "govern":
             verified_govern_info(client)
     except Exception as exc:
         message = (
-            govern_error_text(exc) if values["instance_type"] == "govern" else str(exc)
+            govern_error_text(exc)
+            if values["instance_type"] == "govern"
+            else "Agent Management connection failed"
+            if values["instance_type"] == "agent-management"
+            else str(exc)
         )
         raise _ConnectionTestError(message) from None
     finally:

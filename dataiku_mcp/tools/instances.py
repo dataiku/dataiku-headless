@@ -22,7 +22,7 @@ from typing import Annotated
 from fastmcp import Context
 from pydantic import Field
 
-from ..auth import get_dss_client, get_govern_client
+from ..auth import get_dss_client, get_govern_client, get_agent_management_client
 from ..operations.handlers.govern import govern_error_text, verified_govern_info
 from ..config import request, stdio
 from ..executors import run_blocking
@@ -145,13 +145,19 @@ async def get_current_instance(ctx: Context) -> str:
             lambda: (
                 verified_govern_info(get_govern_client())
                 if is_govern
+                else _agent_management_info()
+                if current_instance["instance_type"] == "agent-management"
                 else get_dss_client().get_instance_info().raw
             )
         )
         version = info.get("dssVersion") or ""
     except Exception as exc:
         current_instance["error"] = (
-            govern_error_text(exc) if is_govern else safe_error_text(exc)
+            govern_error_text(exc)
+            if is_govern
+            else "Agent Management connection failed"
+            if current_instance["instance_type"] == "agent-management"
+            else safe_error_text(exc)
         )
     else:
         current_instance["connection_status"] = "connected"
@@ -290,3 +296,9 @@ async def configure_instance(ctx: Context) -> str:
         )
     finally:
         await run_blocking(session.close)
+
+
+def _agent_management_info():
+    client = get_agent_management_client()
+    client.list_platforms()
+    return client.get_instance_info().raw
