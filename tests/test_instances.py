@@ -95,8 +95,6 @@ def test_instance_tools_report_configured_type(monkeypatch, instance_type):
     client = _FakeClient({"dssVersion": "14.7.2", "nodeType": "AUTOMATION"})
     monkeypatch.setattr(instances, "get_dss_client", lambda: client)
     monkeypatch.setattr(instances, "get_govern_client", lambda: client)
-    monkeypatch.setattr(instances, "get_agent_management_client", lambda: client)
-    monkeypatch.setattr(client, "list_platforms", lambda: [], raising=False)
     current = asyncio.run(instances.get_current_instance(FakeContext()))
     assert json.loads(current)["instance_type"] == instance_type
     assert client.info_calls == 1
@@ -196,6 +194,40 @@ def test_get_current_instance_never_returns_credentials(
     assert result["name"] == instance.name
     assert result["source"] == instance.source
     assert result["connection_status"] == ("connected" if connected else "failed")
+
+
+@pytest.mark.parametrize("credential", ["api_key", "api_ticket"])
+@pytest.mark.parametrize("failure_stage", ["construction", "inspection"])
+def test_agent_management_inspection_failure_hides_credentials(
+    monkeypatch, credential, failure_stage
+):
+    secret = "do-not-expose-agent-management-credentials"
+    instance = replace(
+        _instance("primary"),
+        instance_type="agent-management",
+        api_key=secret if credential == "api_key" else None,
+        api_ticket=secret if credential == "api_ticket" else None,
+    )
+    monkeypatch.setattr(request, "get_pinned_instance", lambda: instance)
+
+    def fail():
+        raise ConnectionError(secret)
+
+    client = _FakeClient({})
+    client.get_instance_info = fail
+    monkeypatch.setattr(
+        instances,
+        "get_dss_client",
+        fail if failure_stage == "construction" else lambda: client,
+    )
+    response = asyncio.run(instances.get_current_instance(FakeContext()))
+    result = json.loads(response)
+    assert result["connection_status"] == "failed"
+    assert result["error"] == "Agent Management connection failed"
+    assert "dataiku_version" not in result
+    assert secret not in response
+    assert "api_key" not in result
+    assert "api_ticket" not in result
 
 
 @pytest.mark.parametrize(

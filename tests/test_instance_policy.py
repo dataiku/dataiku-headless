@@ -189,23 +189,31 @@ def test_mcp_allowed_read_and_recovery_after_denial(monkeypatch, instance_type):
     assert calls == [instance_type]
 
 
-def test_agent_management_status_probes_product(monkeypatch):
+def test_agent_management_status_reads_instance_info_only(monkeypatch):
+    from dataiku_mcp.tools import instances
+
     monkeypatch.setattr(
         request, "get_pinned_instance", lambda: _instance("agent-management")
     )
-    from dataiku_mcp.tools import instances
 
-    monkeypatch.setattr(stdio, "_current_instance", _instance("agent-management"))
+    def unexpected_product_access(*args, **kwargs):
+        pytest.fail("Current-instance inspection must not access Agent Management APIs")
+
     client = SimpleNamespace(
-        list_platforms=lambda: [],
+        list_platforms=unexpected_product_access,
+        get_agent_management_client=unexpected_product_access,
         get_instance_info=lambda: SimpleNamespace(
             raw={"nodeType": "DESIGN", "dssVersion": "15.3"}
         ),
     )
-    monkeypatch.setattr(instances, "get_agent_management_client", lambda: client)
+    monkeypatch.setattr(instances, "get_dss_client", lambda: client)
+    monkeypatch.setattr(
+        "dataiku_mcp.auth.dataikuapi.AgentManagementClient", unexpected_product_access
+    )
     data = json.loads(asyncio.run(instances.get_current_instance(None)))
     assert data["connection_status"] == "connected"
     assert data["dataiku_version"] == "15.3"
+    assert data["instance_type"] == "agent-management"
 
 
 @pytest.mark.parametrize(
