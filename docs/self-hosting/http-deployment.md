@@ -107,10 +107,13 @@ The settings file has four sections:
 - `dss_instances` lists the Dataiku endpoints users may select and the audience or
   scope requested for each one. Each entry requires an explicit `instance_type`:
   `design`, `automation`, `deployer`, `govern`, or `agent-management`.
+  Govern profiles support discovery only over HTTP; executing Govern operations
+  requires stdio.
 - `user_selections` records each authenticated user's current instance. Start with
   an empty object; the server manages it.
 
-Instance types are operator-supplied and enforce the same instance-type restrictions as stdio. Unsupported tool calls fail before backend token exchange. Design, Automation and Deployer use the DSS client. Govern supports operation discovery over HTTP and requires stdio for execution. Agent Management supports its product operations over delegated HTTP and probes the product API for connection checks.
+`instance_type` controls tool access. Unsupported calls fail before backend token
+exchange.
 
 Authentication, transport, and instance settings are loaded at startup, so restart
 the server after changing them. User selections are updated in memory and persisted
@@ -391,9 +394,3 @@ string-or-array format found in the exchanged token.
 > delegated token's `sub` must equal the selected Dataiku login or email. Validate this
 > constraint before production rollout. See Microsoft's
 > [access-token claims reference](https://learn.microsoft.com/en-us/entra/identity-platform/access-token-claims-reference).
-
-## Product authentication boundaries
-
-The shared operation catalog includes Deployer, Govern. Deployer supports delegated HTTP authentication. Govern execution is stdio-only and rejected before backend token exchange. Its HTTP connection status is unsupported_authentication.
-
-Agent Management profiles support native delegated JWT execution through the shared operation tools. Configure their delegated scope/audience through the same provider configuration as DSS profiles. API keys are not an HTTP fallback. Live compatibility depends on the Agent Management server and identity-provider configuration.
