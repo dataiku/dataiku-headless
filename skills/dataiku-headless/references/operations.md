@@ -45,8 +45,7 @@ missing feature from a single 404 or probe with writes.
 
 ## Coverage
 
-- [Agent Management](./agent-management.md): inventory, monitoring, alerts, risk and reversible remote activation; stdio and delegated HTTP.
-
+- [Agent Management](./agent-management.md): choose a task guide for inventory, monitoring, alerts, risk or remote activation.
 - [Deployer](./deployer.md): public SDK operations for Project/API Deployer,
   including deployment future polling and API endpoint test execution. Select a Deployer profile even when it
   shares a URL with a Design or Automation node.
