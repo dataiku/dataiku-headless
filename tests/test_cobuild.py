@@ -70,6 +70,7 @@ class Conversation:
         self.pending_confirmation = False
         self.pending_question = False
         self.send_calls = []
+        self.folder_grants = []
         self.answer_calls = []
         self.question_answer_calls = []
         self.next_send = Response()
@@ -79,7 +80,14 @@ class Conversation:
         self.release = None
         self.error = None
 
-    def send_message(self, message, *, allow_edit_project=False):
+    def send_message(
+        self,
+        message,
+        *,
+        allow_edit_project=False,
+        allow_edit_managed_folder_contents=None,
+    ):
+        self.folder_grants.append(allow_edit_managed_folder_contents)
         self.send_calls.append((message, allow_edit_project))
         self.started.set()
         if self.release:
@@ -212,6 +220,19 @@ def test_edits_are_opt_in_and_tool_schema_matches(environment):
         assert "wait_seconds" not in tool.parameters["properties"]
 
     run(scenario())
+    assert client.conversation.send_calls == [("do work", False), ("do work", True)]
+
+
+def test_folder_edit_permissions_are_scoped_to_the_requested_turn(environment):
+    client, _ = environment
+
+    async def scenario():
+        await start()
+        await send(allow_edit_managed_folder_contents=["folder-1"])
+        await send(allow_edit_project=True)
+
+    run(scenario())
+    assert client.conversation.folder_grants == [["folder-1"], []]
     assert client.conversation.send_calls == [("do work", False), ("do work", True)]
 
 

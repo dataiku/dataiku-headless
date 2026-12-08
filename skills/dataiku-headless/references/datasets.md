@@ -48,8 +48,6 @@ The direct-upload exception applies only to creating a new Uploaded Files datase
 
 Keep dataset analysis in Dataiku. When inspection tools cannot answer the question, use `./cobuild.md` on Design for analysis in the project. Keep `allow_edit_project=false` for inspection or explanation; enable edits only for user-requested asset creation or modification. On Automation, inspect or execute existing assets and return to Design when new analysis assets are needed.
 
-Do not export rows simply because local Python is convenient or because `get_dataset_sample` reaches its row cap. If the available tools and Cobuild cannot perform the analysis, report the coverage gap rather than silently moving the work to a local CSV.
-
 ## Local CSV Exports
 
 Use `export_dataset` when the user requests a local file or the applicable workflow explicitly requires offline validation, such as the Excel migration parity workflow. Routine exploration and verification should use the inspection tools above or analysis in Dataiku.

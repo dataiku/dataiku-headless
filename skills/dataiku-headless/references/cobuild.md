@@ -15,6 +15,7 @@ Use this guide as the default path for project-level asset creation. This includ
 
 - A Cobuild conversation is stateful and bound to one project. Reuse its `conversation_id` for related work in that project.
 - `allow_edit_project` determines whether Cobuild may modify project assets. Use `false` for inspection or explanation and `true` only for an explicitly requested creation or modification.
+- To write, replace, or delete files inside existing managed folders, pass only the authorized folder IDs in `allow_edit_managed_folder_contents`. This is a separate grant from `allow_edit_project` and applies only to the current turn. Resolve IDs with `list_managed_folders` and inspect the target paths first.
 - One operation runs at a time per conversation. A completed result must be observed before starting the next operation.
 - Cobuild can inspect project context, propose changes, and make permitted changes through the same conversation.
 - Deletion confirmations and questions are separate response steps bound to their exact `turn_id`. A request to edit does not authorize a broader or unexpected deletion.
