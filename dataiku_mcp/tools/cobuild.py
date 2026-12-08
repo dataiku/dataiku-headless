@@ -24,7 +24,11 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Annotated, Literal
 
-from dataikuapi.dss.cobuild import CobuildConversationMode, CobuildPlan
+from dataikuapi.dss.cobuild import (
+    CobuildConversationMode,
+    CobuildPlan,
+    CobuildPlanMilestone,
+)
 from fastmcp import Context
 from pydantic import Field
 
@@ -109,18 +113,26 @@ def _require_conversation_entry(
     return entry
 
 
+def _plan_status(item: CobuildPlan | CobuildPlanMilestone) -> str:
+    try:
+        return item.status.value
+    except ValueError:
+        # A newer DSS status must not discard the result of a completed turn.
+        return "UNKNOWN"
+
+
 def _plan_summary(plan: CobuildPlan) -> dict:
     return omit_empty(
         {
             "id": plan.id,
-            "status": plan.status.value,
+            "status": _plan_status(plan),
             "title": plan.title,
             "description": plan.description,
             "milestones": [
                 omit_empty(
                     {
                         "id": milestone.id,
-                        "status": milestone.status.value,
+                        "status": _plan_status(milestone),
                         "title": milestone.title,
                         "steps": milestone.steps,
                         "completion_checklist": milestone.completion_checklist,

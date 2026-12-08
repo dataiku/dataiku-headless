@@ -56,7 +56,7 @@ Do not use this guide when:
 
 1. Use `send_cobuild_message` with `conversation_mode="PLAN"` to draft or revise a plan. Leave edit grants unset. A turn that updates the plan returns the `plan` and its milestones.
 2. Show the draft to the user. After approval, call `approve_cobuild_plan` with the current reviewed `turn_id` and only the edit grants needed to execute it. If the current turn has no draft snapshot, ask Cobuild to update the draft and review the returned plan. DSS approves the current server-side draft; avoid editing the same conversation in the UI while reviewing or approving it through Headless.
-3. Poll a pending approval turn just like a message. A returned plan shows the latest milestone states emitted during that turn. Verify saved assets directly.
+3. Poll a pending approval turn just like a message. A returned plan shows the latest milestone states emitted during that turn. A status the installed SDK cannot interpret is shown as `UNKNOWN`. Verify saved assets directly.
 4. To leave a draft without executing it or start planning again after an active plan, call `detach_cobuild_plan`. Detaching leaves previously saved assets in place.
 
 ## Prompt Guidance

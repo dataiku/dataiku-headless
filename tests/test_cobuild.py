@@ -290,7 +290,7 @@ def test_selecting_a_discovered_skill_applies_only_to_that_message(environment):
     ]
 
 
-def plan_response(status, title):
+def plan_response(status, title, *, milestone_status="NOT_STARTED"):
     return CobuildAssistantResponse(
         {
             "type": "assistant_message",
@@ -302,7 +302,7 @@ def plan_response(status, title):
                 "milestones": [
                     {
                         "id": "milestone-1",
-                        "status": "NOT_STARTED",
+                        "status": milestone_status,
                         "title": "Create a wiki article",
                         "steps": "Write the fixture.",
                     }
@@ -358,6 +358,45 @@ def test_review_latest_draft_and_recover_approval_before_detaching(
     assert client.conversation.conversation_modes == [CobuildConversationMode.PLAN] * 2
     assert client.conversation.approve_calls == [True]
     assert client.conversation.detach_calls == 1
+
+
+def test_newer_dss_plan_statuses_preserve_approval_result(environment, monkeypatch):
+    client, _ = environment
+
+    async def scenario():
+        started = await start()
+        scope = {
+            "conversation_id": started["conversation_id"],
+            "project_key": "PROJECT",
+        }
+        client.conversation.next_send = plan_response("DRAFT", "First draft")
+        draft = await send(conversation_mode="PLAN")
+        monkeypatch.setattr(
+            client.conversation,
+            "approve_plan",
+            lambda **_: plan_response(
+                "FUTURE_PLAN_STATE",
+                "Approved",
+                milestone_status="FUTURE_MILESTONE_STATE",
+            ),
+        )
+
+        approved = json.loads(
+            await cobuild.approve_cobuild_plan(
+                **scope, turn_id=draft["turn_id"], allow_edit_project=True
+            )
+        )
+        assert approved["status"] == "completed"
+        assert approved["message"] == "Approved"
+        assert approved["plan"]["status"] == "UNKNOWN"
+        assert approved["plan"]["milestones"][0]["status"] == "UNKNOWN"
+        assert await poll(approved["turn_id"]) == approved
+        assert (
+            json.loads(await cobuild.detach_cobuild_plan(**scope))["response_type"]
+            == "plan_detached"
+        )
+
+    run(scenario())
 
 
 def test_plan_approval_requires_a_snapshot_from_the_current_turn(environment):
