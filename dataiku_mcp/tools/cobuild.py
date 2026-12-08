@@ -36,6 +36,7 @@ from dataiku_mcp.utils.serialization import columnar, compact_json, omit_empty
 from dataiku_mcp.utils.validation import (
     require_non_empty_string as _require_non_empty_string,
 )
+from dataiku_mcp.utils.validation import require_non_empty_strings
 
 TURN_WAIT_TIMEOUT_SECONDS = 240
 
@@ -331,13 +332,22 @@ async def send_cobuild_message(
     ctx: Context,
     allow_edit_project: Annotated[
         bool,
-        Field(description="Permits project changes; default false is inspect-only."),
+        Field(description="Permits changes to project assets for this turn."),
     ] = False,
+    allow_edit_managed_folder_contents: Annotated[
+        list[str] | None,
+        Field(
+            description="Managed folder IDs whose files Cobuild may modify this turn."
+        ),
+    ] = None,
 ) -> str:
     """Ask Cobuild to inspect a project, or to build or change assets."""
     conversation_id = _require_non_empty_string(conversation_id, "conversation_id")
     project_key = _require_non_empty_string(project_key, "project_key")
     message = _require_non_empty_string(message, "message")
+    folder_ids = require_non_empty_strings(
+        allow_edit_managed_folder_contents or [], "allow_edit_managed_folder_contents"
+    )
     await ctx.info(f"Sending Cobuild message to conversation {conversation_id}...")
     entry = _require_conversation_entry(conversation_id, project_key)
 
@@ -363,7 +373,9 @@ async def send_cobuild_message(
     def call():
         entry.sdk_conversation.client = get_dss_client(entry.client_application)
         return entry.sdk_conversation.send_message(
-            message, allow_edit_project=allow_edit_project
+            message,
+            allow_edit_project=allow_edit_project,
+            allow_edit_managed_folder_contents=folder_ids,
         )
 
     turn = _start_turn(conversation_id, entry, check, call)
