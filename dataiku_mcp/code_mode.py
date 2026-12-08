@@ -208,6 +208,15 @@ def _operation_hint(name: str) -> str:
     )
 
 
+def _search_results(entries: list[str], total: int, limit: int) -> str:
+    text = "\n\n".join(entries[:limit]) or "No matches."
+    if total > limit:
+        text += (
+            f"\nShowing {limit} of {total} matches. Narrow the query or increase limit."
+        )
+    return text
+
+
 def _call_effect(tool: Tool, params: dict) -> str:
     if condition := _FALSE_EFFECTS.get(tool.name):
         param, narrower = condition
@@ -308,7 +317,7 @@ def add_code_mode(mcp: FastMCP) -> None:
                     entries.append(_operation_hint(name))
                 else:
                     entries.append(_unknown(name, tools))
-            return "\n\n".join(entries)
+            return _search_results(entries, len(names), limit)
         terms = _words(query)
         # Whole words only: dotted data IDs such as bp.system.govern_project
         # are not group names.
@@ -339,7 +348,7 @@ def add_code_mode(mcp: FastMCP) -> None:
             if nearby:
                 return f"Did you mean {', '.join(nearby)}?"
         entries = routes + [_hit(t) for t in hits[:limit]]
-        return "\n\n".join(entries[:limit]) or "No matches."
+        return _search_results(entries, len(routes) + len(hits), limit)
 
     @mcp.tool(
         title="Execute Dataiku Calls",
@@ -360,6 +369,7 @@ def add_code_mode(mcp: FastMCP) -> None:
         """Run Python with await call_tool(name, params). Choose read or write access for every script. Use write for mutations, including opening a Cobuild conversation. Return the answer or the write IDs."""
         calls = 0
         completed = []
+        unconfirmed_writes = []
         result_tools = {}
         pending = set()
         printed = []
@@ -384,10 +394,13 @@ def add_code_mode(mcp: FastMCP) -> None:
                     raise ToolError(
                         f"Expected an argument dictionary.\n{_signature(tool)}"
                     )
-                if access == "read" and _call_effect(tool, params) != "read":
+                writes = _call_effect(tool, params) != "read"
+                if writes and access == "read":
                     raise ToolError(
                         f'{name} writes. Re-run this script with execute(..., access="write").'
                     )
+                if writes:
+                    unconfirmed_writes.append(name)
                 try:
                     result = await ctx.fastmcp.call_tool(name, params)
                 except (ToolError, ValidationError, ValueError, TypeError) as exc:
@@ -398,6 +411,8 @@ def add_code_mode(mcp: FastMCP) -> None:
                         f"{detail[:4000]}\nExpected: {_signature(tool)}"
                     ) from exc
                 completed.append(name)
+                if writes:
+                    unconfirmed_writes.remove(name)
             finally:
                 _nested_name.reset(token)
             text = result.content[0].text
@@ -461,9 +476,12 @@ def add_code_mode(mcp: FastMCP) -> None:
                     f"{type(exc.exception()).__name__}. Re-run only the affected read."
                     f"\nCompleted result structures:\n{results}"
                 )
-            raise ToolError(
+            message = (
                 f"{detail[:8000]}\nCompleted calls: {', '.join(completed) or 'none'}."
-            ) from exc
+            )
+            if unconfirmed_writes:
+                message += f"\nWrite outcomes unknown: {', '.join(unconfirmed_writes)}. Inspect state before retrying."
+            raise ToolError(message) from exc
         finally:
             for task in pending:
                 task.cancel()

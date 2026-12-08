@@ -76,4 +76,4 @@ return await call_tool("get_cobuild_turn_status", {
 """)
 ```
 
-Stop batching when a result needs inspection, a write needs approval, a result is truncated, or the next choice depends on a job, question or confirmation. Keep parallel read groups small enough to finish within the script budget. Each script allows 200 calls, 30 seconds of sandbox computation, 100 MB of memory, and 660 seconds elapsed. After an error read the completed-call list. Prior writes persist and an interrupted request can still take effect. Recover the exact job, turn or asset before retrying a write.
+Stop batching when a result needs inspection, a write needs approval, a result is truncated, or the next choice depends on a job, question or confirmation. Keep parallel read groups small enough to finish within the script budget. Each script allows 200 calls, 30 seconds of sandbox computation, 100 MB of memory, and 660 seconds elapsed. After an error check completed calls and writes with an unknown outcome. Prior writes persist and an interrupted request can still take effect. Recover the exact job, turn or asset before retrying a write.

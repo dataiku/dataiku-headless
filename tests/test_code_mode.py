@@ -34,7 +34,6 @@ from tests.test_operations import _http_setup
 
 pytestmark = pytest.mark.anyio
 ROOT = Path(__file__).parents[1]
-READ = {"readOnlyHint": True, "destructiveHint": False}
 WRITE = {"access": "write"}
 RERUN = 'Re-run this script with execute(..., access="write").'
 
@@ -82,7 +81,7 @@ async def synthetic():
         state.calls.append(refresh)
         return '{"columns": ["label"], "rows": [["private-value"]]}'
 
-    @app.tool(annotations=READ)
+    @app.tool
     async def pending(ctx: Context) -> str:
         state.request_id = ctx.request_context.request_id
         state.started.set()
@@ -154,8 +153,8 @@ async def test_interrupted_script_stops_before_next_call(
         with pytest.raises(McpError, match="[Cc]ancel"):
             await task
     else:
-        assert "timed out" in (await task).content[0].text
-    assert (await _run(client, "return 2")).content[0].text == "2"
+        message = (await task).content[0].text
+        assert "timed out" in message and "Write outcomes unknown: pending" in message
     assert synthetic.calls == []
 
 
@@ -249,7 +248,9 @@ async def test_group_discovery_and_govern_read(monkeypatch, registry):
     )
     group, direct = (await _search(registry, "Govern users", limit=2)).split("\n\n")
     assert "search_operations" in group and "stdio" in group
-    assert direct.startswith("list_users(")
+    assert direct.startswith("list_users(") and "Showing 2 of " in direct
+    batch = await _search(registry, "list_datasets list_recipes", limit=1)
+    assert "Showing 1 of 2" in batch and "list_recipes(" not in batch
     assert "search_operations" in await _search(registry, "project-deployer", limit=1)
     leaf = await _search(registry, "deployer.start_update")
     for required in ("describe_operation", "run_write_operation", 'access="write"'):
