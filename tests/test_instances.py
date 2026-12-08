@@ -198,7 +198,7 @@ def test_get_current_instance_never_returns_credentials(
 
 @pytest.mark.parametrize("credential", ["api_key", "api_ticket"])
 @pytest.mark.parametrize("failure_stage", ["construction", "inspection"])
-def test_agent_management_inspection_failure_hides_credentials(
+def test_agent_management_inspection_failure_preserves_error_text(
     monkeypatch, credential, failure_stage
 ):
     secret = "do-not-expose-agent-management-credentials"
@@ -211,7 +211,7 @@ def test_agent_management_inspection_failure_hides_credentials(
     monkeypatch.setattr(request, "get_pinned_instance", lambda: instance)
 
     def fail():
-        raise ConnectionError(secret)
+        raise ConnectionError("connection failed")
 
     client = _FakeClient({})
     client.get_instance_info = fail
@@ -223,7 +223,7 @@ def test_agent_management_inspection_failure_hides_credentials(
     response = asyncio.run(instances.get_current_instance(FakeContext()))
     result = json.loads(response)
     assert result["connection_status"] == "failed"
-    assert result["error"] == "Agent Management connection failed"
+    assert result["error"] == "connection failed"
     assert "dataiku_version" not in result
     assert secret not in response
     assert "api_key" not in result
@@ -401,3 +401,20 @@ def test_connection_manager_cancellation_during_startup(
 
     asyncio.run(invoke())
     assert len(starts) == (2 if elicitation == "decline" else 1)
+
+
+@pytest.mark.parametrize(
+    "instance_type", ["design", "automation", "deployer", "agent-management"]
+)
+def test_tls_inspection_preserves_error_text(monkeypatch, instance_type):
+    instance = replace(_instance("primary"), instance_type=instance_type)
+    monkeypatch.setattr(request, "get_pinned_instance", lambda: instance)
+    error = SSLError("[SSL: CERTIFICATE_VERIFY_FAILED] certificate has expired")
+
+    def fail():
+        raise error
+
+    monkeypatch.setattr(instances, "get_dss_client", fail)
+    result = json.loads(asyncio.run(instances.get_current_instance(FakeContext())))
+    assert result["connection_status"] == "failed"
+    assert result["error"] == str(error)

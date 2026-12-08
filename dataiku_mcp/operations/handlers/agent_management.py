@@ -21,6 +21,7 @@ from pydantic import AfterValidator, Field, StringConstraints, model_validator
 from dataikuapi.agentmanagement.agent import AgentFilter
 from dataikuapi.utils import DataikuException
 from requests import RequestException
+from requests.exceptions import SSLError
 from ...auth import get_agent_management_client
 from ...executors import run_blocking
 from ..models import OperationArguments
@@ -39,6 +40,8 @@ async def _execute(action):
     def run():
         try:
             return redact_sensitive_data(action(get_agent_management_client()))
+        except SSLError:
+            raise
         except (DataikuException, RequestException):
             raise RuntimeError(
                 "Agent Management request failed. Check permissions, IDs and server support. Re-read state before retrying a write; its outcome may be uncertain."

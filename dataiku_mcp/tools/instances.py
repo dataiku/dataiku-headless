@@ -143,8 +143,6 @@ async def get_current_instance(ctx: Context) -> str:
         current_instance["connection_status"] = "failed"
         if instance_type == "govern":
             current_instance["error"] = govern_error_text(exc)
-        elif instance_type == "agent-management":
-            current_instance["error"] = "Agent Management connection failed"
         else:
             current_instance["error"] = safe_error_text(exc)
     else:

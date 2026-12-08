@@ -467,13 +467,18 @@ def test_get_is_no_store_and_uses_nonce_csp(manager):
 
 
 @pytest.mark.parametrize(
-    "error",
+    "error, expected",
     [
-        RuntimeError("Connection refused"),
-        SSLError("[SSL: CERTIFICATE_VERIFY_FAILED] certificate has expired"),
+        (RuntimeError("Connection refused"), "Connection refused"),
+        (
+            SSLError("[SSL: CERTIFICATE_VERIFY_FAILED] certificate has expired"),
+            "TLS connection failed. Check HTTPS configuration and certificate trust.",
+        ),
     ],
 )
-def test_connection_errors_are_returned_to_the_form(manager, monkeypatch, error):
+def test_connection_errors_are_returned_to_the_form(
+    manager, monkeypatch, error, expected
+):
     class BrokenClient:
         def __init__(self, *args, **kwargs):
             raise error
@@ -484,7 +489,7 @@ def test_connection_errors_are_returned_to_the_form(manager, monkeypatch, error)
     assert status == 400
     assert result == {
         "error": "Could not connect. Check the URL, API key, and certificate settings.",
-        "details": str(error),
+        "details": expected,
     }
     assert manager.validated_connection is None
 
@@ -614,3 +619,49 @@ def test_manager_invalidates_test_when_target_changes(manager, change):
         == 400
     )
     assert not stdio.get_settings_path().exists()
+
+
+@pytest.mark.parametrize(
+    "instance_type", ["design", "automation", "deployer", "govern", "agent-management"]
+)
+@pytest.mark.parametrize("failure_stage", ["construction", "request"])
+def test_tls_setup_errors_are_consistent_and_sanitized(
+    monkeypatch, instance_type, failure_stage
+):
+    secret = "do-not-expose-this-key"
+    closed = []
+
+    def fail(*args, **kwargs):
+        raise SSLError("handshake failed: " + secret)
+
+    client = SimpleNamespace(
+        _session=SimpleNamespace(
+            request=lambda *a, **k: None, close=lambda: closed.append(True)
+        ),
+        get_auth_info=fail,
+    )
+    factory = {
+        "govern": "GovernClient",
+        "agent-management": "AgentManagementClient",
+    }.get(instance_type, "DSSClient")
+    monkeypatch.setattr(
+        setup_server.dataikuapi,
+        factory,
+        fail if failure_stage == "construction" else lambda *a, **k: client,
+    )
+    with pytest.raises(ValueError) as error:
+        _test_connection(
+            {
+                "instance_type": instance_type,
+                "url": "https://example.com",
+                "api_key": secret,
+                "api_ticket": None,
+                "no_check_certificate": False,
+            }
+        )
+    assert (
+        str(error.value)
+        == "TLS connection failed. Check HTTPS configuration and certificate trust."
+    )
+    assert secret not in str(error.value)
+    assert closed == ([] if failure_stage == "construction" else [True])

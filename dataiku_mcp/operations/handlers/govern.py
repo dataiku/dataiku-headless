@@ -35,7 +35,12 @@ from dataikuapi.govern.artifact_search import (
     GovernArtifactSearchSortWorkflow,
 )
 from dataikuapi.utils import DataikuException
-from requests.exceptions import InvalidHeader, JSONDecodeError, RequestException
+from requests.exceptions import (
+    InvalidHeader,
+    JSONDecodeError,
+    RequestException,
+    SSLError,
+)
 from pydantic import (
     AfterValidator,
     ConfigDict,
@@ -145,10 +150,14 @@ async def _execute(operation, *, write=False):
             client = get_govern_client()
             if write:
                 verified_govern_info(client)
+        except SSLError:
+            raise
         except Exception as err:
             raise RuntimeError(govern_error_text(err)) from None
         try:
             return redact_sensitive_data(operation(client))
+        except SSLError:
+            raise
         except (DataikuException, RequestException, UnicodeError) as err:
             text = f"Govern request failed: {govern_error_text(err)}"
             if write:

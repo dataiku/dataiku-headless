@@ -1230,3 +1230,43 @@ def test_api_test_failures_report_uncertain_execution_without_credentials(
             endpoint_id="endpoint",
         )
     assert SECRET not in str(error.value)
+
+
+@pytest.mark.parametrize("operation", ["update", "test_queries"])
+def test_tls_errors_propagate_unchanged(backend, monkeypatch, operation):
+    from requests.exceptions import SSLError
+
+    error = SSLError("[SSL: CERTIFICATE_VERIFY_FAILED] certificate has expired")
+
+    def fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(backend, "_perform_json", fail)
+    with pytest.raises(SSLError) as caught:
+        if operation == "update":
+            call(deployer.start_deployer_update, backend, deployment_id="deployment")
+        else:
+            asyncio.run(
+                deployer.run_deployer_test_queries(
+                    deployer_type="api",
+                    deployment_id="deployment",
+                    endpoint_id="endpoint",
+                )
+            )
+    assert caught.value is error
+
+
+def test_future_polling_tls_errors_propagate_unchanged(monkeypatch):
+    from requests.exceptions import SSLError
+
+    error = SSLError("[SSL: CERTIFICATE_VERIFY_FAILED] certificate has expired")
+
+    def fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(
+        deployer, "get_dss_client", lambda: SimpleNamespace(_perform_json=fail)
+    )
+    with pytest.raises(SSLError) as caught:
+        asyncio.run(deployer.get_deployer_future_status("future"))
+    assert caught.value is error

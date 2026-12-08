@@ -28,6 +28,7 @@ from typing import get_args
 from urllib.parse import parse_qs, urlsplit
 
 import dataikuapi
+from requests.exceptions import SSLError
 
 from .config import stdio
 from .config.models import InstanceType, StdioConfig, StdioDSSInstanceConfig
@@ -211,6 +212,10 @@ def _test_connection(values: dict) -> None:
             client.list_platforms()
         if values["instance_type"] == "govern":
             verified_govern_info(client)
+    except SSLError:
+        raise _ConnectionTestError(
+            "TLS connection failed. Check HTTPS configuration and certificate trust."
+        ) from None
     except Exception as exc:
         message = (
             govern_error_text(exc)

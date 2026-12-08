@@ -275,3 +275,23 @@ def test_http_agent_management_status_exchanges_token(monkeypatch):
         monkeypatch, "get_current_instance", instance_type="agent-management"
     )
     assert ("exchange", "mcp-token") in events
+
+
+@pytest.mark.parametrize("failure_stage", ["construction", "request"])
+def test_tls_errors_propagate_unchanged(monkeypatch, failure_stage):
+    from requests.exceptions import SSLError
+
+    error = SSLError("[SSL: CERTIFICATE_VERIFY_FAILED] certificate has expired")
+
+    def fail():
+        raise error
+
+    client = SimpleNamespace(list_platforms=fail)
+    monkeypatch.setattr(
+        am,
+        "get_agent_management_client",
+        fail if failure_stage == "construction" else lambda: client,
+    )
+    with pytest.raises(SSLError) as caught:
+        asyncio.run(am.list_platforms())
+    assert caught.value is error
