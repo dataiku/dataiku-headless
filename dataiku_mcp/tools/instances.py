@@ -22,10 +22,11 @@ from typing import Annotated
 from fastmcp import Context
 from pydantic import Field
 
-from ..instance_policy import INSTANCE_MANAGEMENT_POLICY, SUPPORTED_DSS_INSTANCE_TYPES
-from ..auth import get_dss_client
+from ..auth import get_dss_client, get_govern_client
+from ..operations.handlers.govern import govern_error_text, verified_govern_info
 from ..config import request, stdio
 from ..executors import run_blocking
+from ..instance_policy import INSTANCE_MANAGEMENT_POLICY, SUPPORTED_DSS_INSTANCE_TYPES
 from ..server import DSS_INDEPENDENT_TOOL_TAG, mcp
 from ..setup_server import SESSION_LIFETIME_SECONDS, SetupSession, start_setup_server
 from .utils.errors import safe_error_text
@@ -121,23 +122,37 @@ async def delete_instance(name: InstanceName, ctx: Context) -> str:
     },
 )
 async def get_current_instance(ctx: Context) -> str:
-    """Inspect the active profile, DSS connection and failure details, or an unsupported node type."""
+    """Inspect the active profile, its connection and failure details, or an unsupported node type."""
 
     # Strip both credential types from the response, including on failure.
     current_instance = asdict(request.get_pinned_instance())
     current_instance.pop("api_key", None)
     current_instance.pop("api_ticket", None)
     current_instance.pop("encrypted_rpc_cert_path", None)
-    if current_instance["instance_type"] not in SUPPORTED_DSS_INSTANCE_TYPES:
+    if (
+        current_instance["instance_type"] != "govern"
+        and current_instance["instance_type"] not in SUPPORTED_DSS_INSTANCE_TYPES
+    ):
         current_instance["connection_status"] = "unsupported"
         return compact_json(omit_empty(current_instance))
+    if current_instance["instance_type"] == "govern" and request.is_http_request():
+        current_instance["connection_status"] = "unsupported_authentication"
+        return compact_json(omit_empty(current_instance))
     current_instance["connection_status"] = "failed"
+    is_govern = current_instance["instance_type"] == "govern"
     try:
-        version = await run_blocking(
-            lambda: get_dss_client().get_instance_info().raw.get("dssVersion") or ""
+        info = await run_blocking(
+            lambda: (
+                verified_govern_info(get_govern_client())
+                if is_govern
+                else get_dss_client().get_instance_info().raw
+            )
         )
+        version = info.get("dssVersion") or ""
     except Exception as exc:
-        current_instance["error"] = safe_error_text(exc)
+        current_instance["error"] = (
+            govern_error_text(exc) if is_govern else safe_error_text(exc)
+        )
     else:
         current_instance["connection_status"] = "connected"
         current_instance["dataiku_version"] = version
