@@ -24,6 +24,7 @@ Folder connection, path, and contents determine how a folder can be used. Most m
 | Create a managed folder | Direct creation exception with `create_managed_folder` |
 | Delete, reconfigure, or restructure a managed folder | Cobuild |
 | Change folder metadata or broader project assets that use the folder | Cobuild |
+| Write, replace, or delete files through Cobuild | Use `allow_edit_managed_folder_contents` with the authorized folder IDs. See [Cobuild](./cobuild.md). |
 | Place a user-supplied local file in an existing folder | Direct upload exception with `upload_file_to_managed_folder` (stdio only) |
 
 Direct upload can replace an existing file at the same folder path. Inspect the target path and obtain explicit user intent before replacing it.
