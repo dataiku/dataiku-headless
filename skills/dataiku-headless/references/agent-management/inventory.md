@@ -91,7 +91,14 @@ To add `production` to inspected tags `["support"]`, use
 
 Read back the tags to verify the edit. For ownership or access changes, resolve
 the user/group and preserve unrelated rights: `permissions` replaces the full
-explicit list. On a revision conflict, read again and reassess the edit.
+explicit list.
+
+If a platform or agent settings update fails, re-read the settings and compare the
+requested fields and `fetchedRevision` with the inspected values. The error may
+not distinguish a revision conflict from another failure, and the write may have
+succeeded. If the requested values are present, verify the result without
+resubmitting. Otherwise, reassess the edit against current settings and use the
+new revision if retrying; do not automatically replay the old update.
 
 ## Disable or re-enable a remote agent
 

@@ -50,8 +50,11 @@ Apply a reviewer-requested likelihood of 3 and impact of 4 with
 ```
 
 Read the assessment back. Verify the requested ratings and that unrelated risks,
-controls and evidence remain. If the revision conflicts, inspect the new assessment
-before reapplying the edit.
+controls and evidence remain. If saving fails, re-read the assessment and compare
+the requested ratings and `fetchedRevision` with the inspected values. The error
+may not identify a revision conflict, and the write may have succeeded. If the
+ratings are present, verify the result without resubmitting. Otherwise, reassess
+the edit against the current assessment and use its revision if retrying.
 
 Use the agent's **Risk** tab to edit control implementation or comment, link and
 document evidence; these operations are not exposed here. Taxonomy administration

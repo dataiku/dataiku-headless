@@ -98,9 +98,15 @@ For a user-chosen daily warning threshold of 100, use
 Read the returned ID with `get_alert_configuration` at the same scope. Verify
 subject, thresholds, window, enablement and recovery behavior. Read before editing
 with `update_alert_configuration`: supplied top-level fields, including nested
-objects, are replacements. Preserve unrelated settings. If saving conflicts,
-inspect the changed rule before retrying. A new metric or review requires a new
-rule. AI-alert configuration requires the UI.
+objects, are replacements. Preserve unrelated settings. A new metric or review
+requires a new rule. AI-alert configuration requires the UI.
+
+If saving fails, re-read the configuration at the same scope and compare the
+requested fields with the current settings. The error may not identify a conflict,
+and the write may have succeeded. If the requested values are present, verify
+the result without resubmitting. Otherwise, reassess the edit against the current
+configuration before retrying. Alert updates do not take `expected_revision`;
+the SDK checks for concurrent changes during each update.
 
 ## Acknowledge or close an occurrence
 
