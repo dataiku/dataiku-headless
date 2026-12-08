@@ -25,7 +25,7 @@ import pytest
 import requests
 from dataiku_mcp import auth
 from dataiku_mcp.config import request
-from dataiku_mcp.operations.catalog import _AGENT_MANAGEMENT_OPERATIONS
+from dataiku_mcp.operations.catalog import _AGENT_MANAGEMENT_OPERATIONS, get_operation
 from dataiku_mcp.operations.handlers import agent_management as am
 from tests.test_instance_policy import _instance
 
@@ -77,6 +77,8 @@ def boundary(monkeypatch):
                 "name": "original",
                 "evaluationSettings": {},
             }
+            if prepared.method == "PUT":
+                payload = json.loads(prepared.body)["configuration"]
         elif path.endswith("/settings"):
             payload = {
                 "fetchedRevision": "revision-from-read",
@@ -128,6 +130,17 @@ def test_public_sdk_boundary(boundary, operation):
     result = asyncio.run(operation.handler(**operation.validate(operation.example)))
     assert boundary
     assert SECRET not in json.dumps(result, default=str)
+
+
+def test_alert_update_example_renames_without_changing_other_settings(boundary):
+    operation = get_operation("agent-management.update_alert_configuration")
+    result = asyncio.run(operation.handler(**operation.validate(operation.example)))
+
+    update = json.loads(boundary[-1].body)
+    original = update["initialConfiguration"]
+    assert original["name"] == "original"
+    assert update["configuration"] == {**original, "name": "Requested name"}
+    assert result == update["configuration"]
 
 
 @pytest.mark.parametrize("kind", ["key", "ticket", "http"])

@@ -1108,7 +1108,7 @@ _AGENT_MANAGEMENT_OPERATIONS = [
         {
             "scope": {"level": "global"},
             "configuration_id": "discovered-configuration",
-            "changes": {"displayName": "Requested name"},
+            "changes": {"name": "Requested name"},
         },
         write=True,
         destructive=True,
