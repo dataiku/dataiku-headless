@@ -17,7 +17,8 @@ Build the underlying Flow and models with Cobuild; use the Design
 ## Select the target first
 
 1. Inspect `list_instances` and `get_current_instance`; select the intended Deployer
-   using `switch_instance`. Keep its name and reported Dataiku version in context.
+   using `switch_instance`, or `execute(..., instance=NAME)` in code mode. Keep its
+   name and reported Dataiku version in context.
 2. The configured `instance_type` is metadata. A profile marked deployer does not
    verify that Deployer is enabled or the credential has deployment privileges.
    For a local Deployer on a Design or Automation node, configure a separate

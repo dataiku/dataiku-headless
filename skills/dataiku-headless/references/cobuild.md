@@ -52,9 +52,9 @@ Do not use this guide when:
 11. If Cobuild returns a question request, call `get_cobuild_turn_status` with its exact `turn_id`, then inspect its retained `question` object before using `answer_cobuild_question`.
 12. If an answer returns "No pending question/confirmation found," do not retry. Inspect the project or UI state, then continue the same conversation with a new message if appropriate.
 
-### Polling inside `execute`
+### In code mode
 
-When `execute` is available, a script can send one message and poll `get_cobuild_turn_status` while the result is `queued` or `in_progress`. Pass the same project, conversation and exact turn ID each time. Return those IDs and the latest result before the script deadline. Return questions and deletion details to the caller for inspection. After a timeout or cancellation, recover the current turn through `list_cobuild_conversations` and poll it before issuing another instruction.
+Use the Cobuild scripts in the [code mode guide](./code-mode.md#write-once-and-verify). Starting a conversation, sending a message and answering a question or confirmation each take their own `execute(access="write", code=...)` script that returns the conversation and turn IDs. Poll `get_cobuild_turn_status` in a later read script while the turn is `queued` or `in_progress`, and return the latest result before the script deadline. After a timeout or cancellation, recover the current turn through `list_cobuild_conversations` and poll it before issuing another instruction.
 
 ## Prompt Guidance
 

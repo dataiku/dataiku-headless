@@ -12,228 +12,261 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Code mode keeps script limits and dispatches each nested call as the caller."""
+"""Code mode finds registered work and runs each nested call as the caller."""
 
 import asyncio
+import json
+from pathlib import Path
+import re
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
 
+from dataikuapi.dss.projectdeployer import DSSProjectDeployer
 from fastmcp import Client, Context, FastMCP
-from fastmcp.client.transports import StreamableHttpTransport
-from fastmcp.server.auth.providers.jwt import StaticTokenVerifier
 from mcp.shared.exceptions import McpError
-import httpx
 import pytest
 
 from dataiku_mcp import code_mode, mcp, server
-from dataiku_mcp.config import http, request
-from dataiku_mcp.instance_policy import INSTANCE_MANAGEMENT_POLICY
-from dataiku_mcp.tools import cobuild, projects
+from dataiku_mcp.config import http, request, stdio
+from dataiku_mcp.operations.handlers import deployer, govern
+from tests.test_deployer import Backend
 from tests.test_instance_policy import _instance
+from tests.test_operations import _http_setup
+
+pytestmark = pytest.mark.anyio
+ROOT = Path(__file__).parents[1]
+READ = {"readOnlyHint": True, "destructiveHint": False}
+WRITE = {"access": "write"}
+RERUN = 'Re-run this script with execute(..., access="write").'
 
 
-def test_nested_http_read_write_and_cobuild(monkeypatch):
-    issuer = "https://issuer.example"
-    selection = {issuer: {"alice": "design"}}
-    monkeypatch.setattr(
-        http,
-        "get_instances_and_selections",
-        lambda: (
-            {"design": _instance("design"), "automation": _instance("automation")},
-            selection,
-        ),
-    )
-    exchange = AsyncMock(return_value="delegated")
-    monkeypatch.setattr(server, "exchange_http_token", exchange)
-    sdk = Mock()
-    project = sdk.get_project.return_value
-    project.get_variables.return_value = {"standard": {"limit": 4}}
-    project.new_cobuild_conversation.return_value = SimpleNamespace(
-        conversation_id="conversation"
-    )
-
-    def get_client(*args):
-        assert request.get_request_owner() == ("oidc", issuer, "alice")
-        assert request.get_pinned_instance().name == "design"
-        assert request.get_http_dss_token() == "delegated"
-        return sdk
-
-    monkeypatch.setattr(projects, "get_dss_client", get_client)
-    monkeypatch.setattr(cobuild, "get_dss_client", get_client)
-    monkeypatch.setattr(cobuild, "_conversations", {})
-
-    async def verify():
-        verifier = StaticTokenVerifier(
-            {"fixture": {"client_id": "test", "iss": issuer, "sub": "alice"}}
-        )
-        app = FastMCP(
-            "test", middleware=[server.RequestContextMiddleware()], auth=verifier
-        )
-        code_mode.add_code_mode(app)
-        for name in (
-            "set_project_variables",
-            "get_project_variables",
-            "start_cobuild_conversation",
-        ):
-            app.add_tool(await mcp.get_tool(name))
-        for name in ("execute", "get_schema"):
-            tool = await app.get_tool(name)
-            assert tool.tags == {server.DSS_INDEPENDENT_TOOL_TAG}
-            assert tool.meta == INSTANCE_MANAGEMENT_POLICY
-
-        asgi = app.http_app(stateless_http=True, json_response=True)
-        transport = StreamableHttpTransport(
-            "http://localhost/mcp",
-            auth="fixture",
-            httpx_client_factory=lambda **kw: httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=asgi), **kw
-            ),
-        )
-        async with asgi.router.lifespan_context(asgi), Client(transport) as client:
-            schema = await client.call_tool(
-                "get_schema", {"tools": ["get_project_variables"]}
-            )
-            assert schema.data["get_project_variables"]["required"] == ["project_key"]
-            exchange.assert_not_awaited()
-            result = await client.call_tool(
-                "execute",
-                {
-                    "code": """
-p = {"project_key": "EXAMPLE"}
-v = await call_tool("get_project_variables", p)
-await call_tool("set_project_variables", dict(p, variables=v))
-c = await call_tool("start_cobuild_conversation", p)
-return c["conversation_id"]
-"""
-                },
-            )
-            assert result.content[0].text == "conversation"
-            assert cobuild._conversations["conversation"].owner == (
-                "oidc",
-                issuer,
-                "alice",
-            )
-            assert exchange.await_count == 3
-            # A selection change during a script does not move its later calls.
-            project.get_variables.side_effect = lambda: (
-                selection[issuer].update(alice="automation") or {}
-            )
-            pinned = await client.call_tool(
-                "execute",
-                {
-                    "code": """
-p = {"project_key": "EXAMPLE"}
-await call_tool("get_project_variables", p)
-c = await call_tool("start_cobuild_conversation", p)
-return c["conversation_id"]
-"""
-                },
-            )
-            assert pinned.content[0].text == "conversation"
-            assert exchange.await_count == 5
-            switch = await client.call_tool(
-                "execute",
-                {"code": 'return await call_tool("switch_instance", {"name": "x"})'},
-                raise_on_error=False,
-            )
-            assert switch.is_error and "cannot call switch_instance" in (
-                switch.content[0].text
-            )
-
-    asyncio.run(verify())
-    project.set_variables.assert_called_once_with({"standard": {"limit": 4}})
-    assert project.new_cobuild_conversation.call_count == 2
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
 
 
-def test_script_failure_preserves_completed_calls_and_bounds_dispatch(capfd):
-    app = FastMCP("test")
+@pytest.fixture
+async def registry(monkeypatch):
+    monkeypatch.setattr(stdio, "_current_instance", _instance("design"))
+    app = FastMCP("test", middleware=[server.RequestContextMiddleware()])
     code_mode.add_code_mode(app)
-    writes = []
+    for tool in await mcp.list_tools():
+        app.add_tool(tool)
+    async with Client(app) as client:
+        yield client
 
-    @app.tool
-    async def save() -> str:
-        writes.append(1)
-        return "saved"
 
-    @app.tool
-    async def fail() -> str:
-        raise ValueError("could not save")
+async def _search(client, query, **arguments) -> str:
+    result = await client.call_tool("search", {"query": query, **arguments})
+    return result.content[0].text
 
-    async def verify():
-        async with Client(app) as client:
-            for code, message in [
-                (
-                    "await call_tool('save', {})\nawait call_tool('fail', {})",
-                    "could not save",
-                ),
-                ("await call_tool('missing', {})", "missing"),
-                ("await call_tool('execute', {})", "cannot call execute"),
-                (
-                    "for i in range(51):\n    await call_tool('save', {})",
-                    "50 tool calls",
-                ),
-            ]:
-                response = await client.call_tool(
-                    "execute", {"code": code}, raise_on_error=False
-                )
-                assert response.is_error and message in response.content[0].text
-            result = await client.call_tool(
-                "execute", {"code": "print('sandbox-output-marker')\nreturn 42"}
-            )
-            assert result.content[0].text == "42"
 
-    asyncio.run(verify())
-    assert len(writes) == 51
-    assert "sandbox-output-marker" not in capfd.readouterr().out
+async def _run(client, code, access="read", **arguments):
+    arguments |= {"code": code, "access": access}
+    return await client.call_tool("execute", arguments, raise_on_error=False)
+
+
+async def _error(client, code, access="read", **arguments) -> str:
+    result = await _run(client, code, access, **arguments)
+    assert result.is_error
+    return result.content[0].text
+
+
+@pytest.fixture
+async def synthetic():
+    app = FastMCP("synthetic")
+    code_mode.add_code_mode(app)
+    state = SimpleNamespace(calls=[], started=asyncio.Event())
+
+    @app.tool(annotations={"readOnlyHint": False, "destructiveHint": False})
+    def get_dataset_metrics(refresh: bool = True) -> str:
+        state.calls.append(refresh)
+        return '{"columns": ["label"], "rows": [["private-value"]]}'
+
+    @app.tool(annotations=READ)
+    async def pending(ctx: Context) -> str:
+        state.request_id = ctx.request_context.request_id
+        state.started.set()
+        await asyncio.Event().wait()
+
+    async with Client(app) as client:
+        state.client = client
+        yield state
+
+
+async def test_read_access_admits_reads_and_decodes_tables(synthetic):
+    client = synthetic.client
+    for refresh in ("", "{'refresh': 0}"):
+        denied = await _error(
+            client, f"await call_tool('get_dataset_metrics', {refresh})"
+        )
+        assert f"get_dataset_metrics writes. {RERUN}" in denied
+    stored = "return await call_tool('get_dataset_metrics', {'refresh': False})"
+    result = await _run(client, stored)
+    assert json.loads(result.content[0].text) == [{"label": "private-value"}]
+    assert synthetic.calls == [False]
+
+
+async def test_errors_guide_recovery_without_leaking_values(synthetic, capfd):
+    client = synthetic.client
+    write = "await call_tool('get_dataset_metrics')"
+    unknown = "await call_tool('get_dataset_metric')"
+    for code, message in [
+        (unknown, "Did you mean get_dataset_metrics?"),
+        (
+            "await call_tool('get_dataset_metrics', {'refresh': [1]})",
+            "refresh: bool = True",
+        ),
+        (write + "\n" + unknown, "calls: get_dataset_metrics."),
+        ("for i in range(201):\n    " + write, "limit of 200 tool"),
+        ("await call_tool('switch_instance')", "cannot call switch_instance"),
+        ("await call_tool('execute')", "cannot call execute"),
+        ("await call_tool('search')", "Call Dataiku search directly"),
+    ]:
+        assert message in await _error(client, code, **WRITE)
+    assert synthetic.calls.count(True) == 201
+
+    code = "r = await call_tool('get_dataset_metrics', {'refresh': False})\nreturn r[0]['missing']"
+    detail = await _error(client, code)
+    assert "KeyError. Re-run only the affected read." in detail
+    assert "row keys: ['label']" in detail
+    assert "private-value" not in detail
+
+    assert (await _run(client, "print('marker')")).content[0].text == "marker\n"
+    assert "marker" not in capfd.readouterr().out
+    bounded = await _run(client, "return 'x' * 20001")
+    assert bounded.data["truncated"] is True
+    assert bounded.data["size"] == 20001
+    assert bounded.data["preview"] == "x" * 2000
 
 
 @pytest.mark.parametrize("interrupt", ["cancel", "timeout"])
-def test_interrupted_script_stops_before_next_call(monkeypatch, interrupt):
+async def test_interrupted_script_stops_before_next_call(
+    synthetic, monkeypatch, interrupt
+):
     if interrupt == "timeout":
         monkeypatch.setattr(code_mode, "SCRIPT_TIMEOUT_SECONDS", 0.3)
-    app = FastMCP("test")
-    code_mode.add_code_mode(app)
-    started, cancelled = asyncio.Event(), asyncio.Event()
-    request_id = None
-    writes = []
+    client = synthetic.client
+    code = "await call_tool('pending')\nawait call_tool('get_dataset_metrics')"
+    task = asyncio.create_task(_run(client, code, **WRITE))
+    await asyncio.wait_for(synthetic.started.wait(), 2)
+    if interrupt == "cancel":
+        await client.cancel(synthetic.request_id)
+        with pytest.raises(McpError, match="[Cc]ancel"):
+            await task
+    else:
+        assert "timed out" in (await task).content[0].text
+    assert (await _run(client, "return 2")).content[0].text == "2"
+    assert synthetic.calls == []
 
-    @app.tool
-    async def pending(ctx: Context) -> str:
-        nonlocal request_id
-        request_id = ctx.request_context.request_id
-        started.set()
-        try:
-            await asyncio.Event().wait()
-        finally:
-            cancelled.set()
 
-    @app.tool
-    async def write() -> str:
-        writes.append(1)
-        return "saved"
+async def test_search_labels_every_registered_effect(registry):
+    # Reviewed against the handlers, including reads with side effects such as
+    # metric recomputation and macro-result cleanup.
+    writes = """
+        create_api_service create_api_service_package create_code_env create_group
+        create_managed_folder create_project create_project_folder create_upload_dataset
+        create_user ensure_plugin_code_env get_dataset_metrics install_plugin
+        move_project_to_folder start_cobuild_conversation switch_instance
+    """.split()
+    destructive = """
+        abort_job abort_macro_run answer_cobuild_confirmation answer_cobuild_question
+        build_datasets configure_instance create_project_bundle delete_code_env
+        delete_group delete_instance delete_plugin delete_project_folder delete_user
+        export_dataset get_macro_result publish_api_service_package publish_project_bundle
+        run_macro run_recipe run_scenario run_write_operation send_cobuild_message
+        set_container_exec_config set_project_variables update_api_service update_code_env
+        update_group update_plugin update_project_settings update_user
+        upload_file_to_managed_folder write_project_library_file
+    """.split()
+    expected = {tool.name: "read" for tool in await mcp.list_tools()}
+    expected |= dict.fromkeys(writes, "write") | dict.fromkeys(
+        destructive, "destructive"
+    )
+    text = await _search(registry, " ".join(expected), limit=len(expected))
+    labels = dict(re.findall(r"^(\w+)\(.*  # (\w+)", text, re.M))
+    assert labels == expected
+    assert "(read with refresh=False)" in text
+    assert "columns: [{name, type, meaning, comment}]" in text
+    assert "metric_ids: str | None = None" in text
+    guidance = re.search(r"^ +metric_ids: JSON array of ids.*$", text, re.M)
+    assert "pass a JSON string" in guidance.group()
 
-    async def verify():
-        async with Client(app) as client:
-            task = asyncio.create_task(
-                client.call_tool(
-                    "execute",
-                    {
-                        "code": "await call_tool('pending', {})\nawait call_tool('write', {})"
-                    },
-                    raise_on_error=False,
-                )
-            )
-            await asyncio.wait_for(started.wait(), 2)
-            if interrupt == "cancel":
-                await client.cancel(request_id)
-                with pytest.raises(McpError, match="[Cc]ancel"):
-                    await task
-            else:
-                result = await task
-                assert result.is_error and "timed out" in result.content[0].text
-            await asyncio.wait_for(cancelled.wait(), 2)
-            result = await client.call_tool("execute", {"code": "return 2"})
-            assert result.content[0].text == "2"
 
-    asyncio.run(verify())
-    assert writes == []
+async def test_documented_call_tool_names_exist():
+    names = {tool.name for tool in await mcp.list_tools()}
+    calls = re.compile(r"""\bcall_tool\(\s*["']([^"']+)["']""")
+    for doc in [
+        ROOT / "README.md",
+        *ROOT.glob("docs/**/*.md"),
+        *ROOT.glob("skills/**/*.md"),
+    ]:
+        assert set(calls.findall(doc.read_text())) <= names, doc
+
+
+async def test_deployer_write_uses_the_callers_pinned_instance(monkeypatch, registry):
+    exchanges = _http_setup(monkeypatch)
+    profiles = {kind: _instance(kind) for kind in ("deployer", "design")}
+    selections = {"issuer": {"alice": "design"}}
+    monkeypatch.setattr(
+        http, "get_instances_and_selections", lambda: (profiles, selections)
+    )
+    monkeypatch.setattr(
+        http,
+        "set_user_selection",
+        lambda iss, sub, name: selections[iss].update({sub: name}),
+    )
+    backend = Backend("project")
+
+    def get_client():
+        assert request.get_request_owner() == ("oidc", "issuer", "alice")
+        assert request.get_http_dss_token() == "backend-token"
+        assert request.get_pinned_instance().name == "deployer"
+        selections["issuer"]["alice"] = "design"
+        return SimpleNamespace(get_projectdeployer=lambda: DSSProjectDeployer(backend))
+
+    monkeypatch.setattr(deployer, "get_dss_client", get_client)
+    write = """
+args = {"deployer_type": "project", "deployment_id": "deployment"}
+run = {"operation_id": "deployer.start_update", "arguments": args}
+return (await call_tool("run_write_operation", run))["result"]["future_id"]
+"""
+    read = 'await call_tool("run_read_operation", {"operation_id": "deployer.list_deployments", "arguments": {"deployer_type": "project"}})'
+    assert RERUN in await _error(registry, write, instance="deployer")
+    assert exchanges == backend.calls == []
+    result = await _run(registry, read + "\n" + write, instance="deployer", **WRITE)
+    assert result.content[0].text == "future"
+    assert len(backend.calls) == len(exchanges) == 2
+
+
+async def test_group_discovery_and_govern_read(monkeypatch, registry):
+    profiles = {kind: _instance(kind) for kind in ("design", "govern")}
+    monkeypatch.setattr(stdio, "get_instances", lambda: profiles)
+    user = SimpleNamespace(login="analyst", display_name="Analyst")
+    monkeypatch.setattr(
+        govern,
+        "get_govern_client",
+        lambda: SimpleNamespace(list_users_info=lambda: [user]),
+    )
+    group, direct = (await _search(registry, "Govern users", limit=2)).split("\n\n")
+    assert "search_operations" in group and "stdio" in group
+    assert direct.startswith("list_users(")
+    assert "search_operations" in await _search(registry, "project-deployer", limit=1)
+    leaf = await _search(registry, "deployer.start_update")
+    for required in ("describe_operation", "run_write_operation", 'access="write"'):
+        assert required in leaf
+    assert "govern.get_artifact" in await _search(registry, "govern.get_artefact")
+    assert "run_read_operation" in await _error(
+        registry, 'await call_tool("govern.list_users")'
+    )
+    hidden = await registry.call_tool("run_read_operation", {}, raise_on_error=False)
+    assert hidden.is_error and "Unknown tool" in hidden.content[0].text
+    code = """
+found = await call_tool("search_operations", {"domain": "govern", "query": "govern.list_users"})
+op = found["operations"][0]["operation_id"]
+return (await call_tool("run_read_operation", {"operation_id": op, "arguments": {}}))["result"]
+"""
+    assert "instance=" in await _error(registry, code)
+    result = await _run(registry, code, instance="govern")
+    assert json.loads(result.content[0].text) == [
+        {"login": "analyst", "displayName": "Analyst"}
+    ]

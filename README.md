@@ -102,14 +102,9 @@ setup instructions. For more connection options, see
 
 ### Optional code mode
 
-Set `DKU_MCP_CODE_MODE=1` in the MCP server environment and restart it to add
-`execute` and `get_schema`. An assistant can then chain calls in a sandboxed
-Python script and return a small result. Every direct tool stays available.
-
-One approval can authorize every write in a script, including deletion and
-overwrite. Completed writes persist if a later call fails. Leave the variable
-unset for per-call approvals through your assistant. See [code mode](docs/code-mode.md)
-for limits and an example.
+Set `DKU_MCP_CODE_MODE=1` on the MCP server to expose `search` and `execute`.
+Agents can discover tools and run sandboxed Python to filter or aggregate their results.
+See [code mode](docs/code-mode.md) for setup, limits and approvals.
 
 ## Contributing
 

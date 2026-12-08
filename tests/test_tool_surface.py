@@ -313,33 +313,31 @@ def test_registered_tools_are_fixed_for_module(module, registered_tools_by_modul
     assert registered_tools_by_module[module] == EXPECTED_TOOLS_BY_MODULE[module]
 
 
-def test_code_mode_only_adds_two_tools_on_opt_in():
+def test_code_mode_replaces_catalog_only_on_opt_in():
     script = """import asyncio, json
 from dataiku_mcp import mcp
 from fastmcp import Client
 async def catalog():
     async with Client(mcp) as client:
-        return [t.model_dump(mode="json") for t in await client.list_tools()]
+        init = client.initialize_result.model_dump(mode="json", exclude_unset=True)
+        tools = [t.model_dump(mode="json") for t in await client.list_tools()]
+        return {"instructions": init.get("instructions", "absent"), "tools": tools}
 print(json.dumps(asyncio.run(catalog())))
 """
-    env = os.environ.copy()
-    env.pop("DKU_MCP_CODE_MODE", None)
+    env = {k: v for k, v in os.environ.items() if k != "DKU_MCP_CODE_MODE"}
 
-    def catalog(**overrides):
-        output = subprocess.check_output(
-            [sys.executable, "-c", script], env=env | overrides, text=True
-        )
-        return json.loads(output)
+    def catalog(**flag):
+        command = [sys.executable, "-c", script]
+        return json.loads(subprocess.check_output(command, env=env | flag, text=True))
 
     direct = catalog()
+    assert direct["instructions"] == "absent"
     assert catalog(DKU_MCP_CODE_MODE="0") == direct
     enabled = catalog(DKU_MCP_CODE_MODE="1")
-    extra = {t["name"]: t for t in enabled if t["name"] in {"execute", "get_schema"}}
-    assert [t for t in enabled if t["name"] not in extra] == direct
-    assert len(enabled) == len(direct) + 2
-    for name in ("execute", "get_schema"):
-        tool = extra[name]
-        assert tool["title"] and len(tool["description"].splitlines()) == 1
-        assert tool["annotations"]["readOnlyHint"] == (name == "get_schema")
-        assert tool["annotations"]["destructiveHint"] == (name == "execute")
-        assert tool["annotations"]["openWorldHint"] is False
+    assert "use this server's `search`" in enabled["instructions"]
+    assert '`access="read"` or `access="write"`' in enabled["instructions"]
+    tools = {tool["name"]: tool for tool in enabled["tools"]}
+    assert tools.keys() == {"search", "execute"}
+    assert tools["search"]["annotations"]["readOnlyHint"]
+    assert tools["execute"]["annotations"]["destructiveHint"]
+    assert set(tools["execute"]["inputSchema"]["required"]) == {"code", "access"}

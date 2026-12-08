@@ -5,6 +5,24 @@ description: Use for Dataiku tasks including projects, flows, datasets, recipes,
 
 # Dataiku Headless
 
+## When the server shows only `search` and `execute`
+
+You are in code mode. If your host defers tools, load those two once (Claude Code example: `select:mcp__dataiku__search,mcp__dataiku__execute`). Find every tool a guide names with Dataiku `search`, never with the host's tool search. Batch exact names, for example `list_projects list_recipes`. Call `search` with `{query}` and `execute` with `{code, access}`. To verify SQL query recipes in a named project, substitute the requested name and run:
+
+```python
+execute(access="read", code="""
+target = "PROJECT_NAME"
+found = await call_tool("list_projects", {"search": target})
+keys = [p["projectKey"] for p in found["projects"] if target in (p["name"], p["projectKey"])]
+if len(keys) != 1:
+    return {"matching_keys": keys}
+recipes = await call_tool("list_recipes", {"project_key": keys[0]})
+return {"project_key": keys[0], "recipes": [r["name"] for r in recipes if r["type"] == "sql_query"]}
+""")
+```
+
+Use `execute(access="write", code=...)` for one authorized write, including `start_cobuild_conversation`. Return its IDs. Scripts cannot call `switch_instance`. Where a guide says to switch, pass the profile name as `execute(..., instance=NAME)`. Deployer and Govern operation IDs such as `govern.get_artifact` are `operation_id` arguments, not tools. Search `deployer`, `govern` or an exact ID for its route. See the [code mode guide](./references/code-mode.md) for decoded shapes, operations and error recovery.
+
 Start by identifying the configured instance type. The default project workflow is for Design. Inspect before acting, use Cobuild for project construction, and verify results.
 
 ## Instance Types
@@ -48,12 +66,6 @@ On Automation, use the relevant inspection/execution guide without creating or e
 7. Keep the user's main object of work as the primary guide. Read supporting guides only when the primary guide tells you they are relevant.
 8. For tasks that span multiple object types, keep one primary guide and read supporting guides for dependent objects or job/run follow-up.
 9. Completion status is not enough. Validate by re-reading the changed object and comparing it with what the user asked for. Where the request is specific about names, titles, or values, check them in the saved settings or a data sample, and mention any requirement you could not confirm. Use `./references/jobs.md` when execution may still be in progress.
-
-## When `execute` is available
-
-For several related reads or a build followed by verification, call the Dataiku MCP server's `execute` tool using the name advertised by your host. Keep single calls direct. Use `get_schema` for unfamiliar arguments. Inside the script, use bare Dataiku tool names such as `await call_tool("list_datasets", project)`, where `project` holds the arguments. Results are already decoded. Return only the fields needed for the next decision.
-
-Make scripts safe to rerun. Check before creating, and keep an uncertain write in its own call. Completed writes persist after a script error. Keep nested waits, such as `wait_for_job` timeouts, well inside the 660-second script deadline: a timed-out script returns nothing, so recover with `list_jobs` or `list_cobuild_conversations`. For pending Cobuild work, poll the exact turn inside the script and return its IDs for recovery. Follow the [Cobuild guide](./references/cobuild.md) for questions and confirmations.
 
 ## Design Guide Routing
 

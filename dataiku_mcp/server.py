@@ -31,6 +31,7 @@ from mcp.types import CallToolRequestParams
 
 from .auth import exchange_http_token
 from .config import http, request, stdio
+from .executors import run_blocking
 from .instance_policy import (
     INSTANCE_MANAGEMENT_POLICY,
     SUPPORTED_DSS_INSTANCE_TYPES,
@@ -104,14 +105,28 @@ class RequestContextMiddleware(Middleware):
             )
 
         try:
-            pinned_instance_reset_token = request.pin_current_instance()
             tool_name = context.message.name
+            instance_name = (
+                (context.message.arguments or {}).get("instance")
+                if tool_name == "execute"
+                else None
+            )
+            if instance_name is None:
+                pinned_instance_reset_token = request.pin_current_instance()
             tool_server = (
                 context.fastmcp_context.fastmcp if context.fastmcp_context else mcp
             )
             tool = await tool_server.get_tool(tool_name)
             if tool is None:
                 raise NotFoundError(f"Unknown tool: {tool_name!r}")
+            if tool_name == "execute" and "query" in (context.message.arguments or {}):
+                raise ValueError(
+                    'Pass the script to execute as "code" and choose access="read" or "write". '
+                    'For tool discovery, call search directly with "query".'
+                )
+            if instance_name is not None:
+                selected = await run_blocking(request.select_instance, instance_name)
+                pinned_instance_reset_token = request.pin_current_instance(selected)
             try:
                 instance = request.get_pinned_instance()
             except ValueError:
@@ -145,8 +160,21 @@ class RequestContextMiddleware(Middleware):
                 request.reset_http_identity(http_identity_reset_token)
 
 
-mcp = FastMCP("Dataiku", middleware=[RequestContextMiddleware()])
-if os.getenv("DKU_MCP_CODE_MODE") == "1":
+_CODE_MODE_ENABLED = os.getenv("DKU_MCP_CODE_MODE") == "1"
+_CODE_MODE_INSTRUCTIONS = (
+    "This Dataiku server is in code mode and exposes only `search` and `execute`. "
+    "Use the host's tool search only to load those two, then use this server's `search` "
+    "to find every Dataiku tool named in a skill or guide. "
+    "Call the discovered tool inside `execute` with `await call_tool(name, params)` "
+    'and choose `access="read"` or `access="write"` on every execution.'
+)
+
+mcp = FastMCP(
+    "Dataiku",
+    middleware=[RequestContextMiddleware()],
+    instructions=_CODE_MODE_INSTRUCTIONS if _CODE_MODE_ENABLED else None,
+)
+if _CODE_MODE_ENABLED:
     try:
         from .code_mode import add_code_mode
     except ModuleNotFoundError as exc:

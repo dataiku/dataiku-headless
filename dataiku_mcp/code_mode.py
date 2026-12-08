@@ -12,27 +12,262 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Optional sandboxed scripts over the directly registered tool catalog."""
+"""Optional two-tool catalog and sandboxed dispatch over registered Dataiku tools."""
 
 import asyncio
+from collections import defaultdict
+from contextvars import ContextVar
+from difflib import get_close_matches
+from itertools import islice
 import json
-from typing import Any
+import re
+from typing import Annotated, Any, Literal
 
-from anyio import CancelScope
+from anyio import CancelScope, fail_after
 from fastmcp import Context, FastMCP
-from fastmcp.exceptions import NotFoundError, ToolError
-from pydantic_monty import AsyncMonty
+from fastmcp.exceptions import NotFoundError, ToolError, ValidationError
+from fastmcp.server.transforms.catalog import CatalogTransform
+from fastmcp.tools import Tool
+from pydantic import Field
+from pydantic_core import to_json
+from pydantic_monty import AsyncMonty, MontyRuntimeError
 
 from .instance_policy import INSTANCE_MANAGEMENT_POLICY
+from .operations.catalog import OPERATIONS
 from .server import DSS_INDEPENDENT_TOOL_TAG
 
 SCRIPT_TIMEOUT_SECONDS = 660
-MAX_TOOL_CALLS = 50
+MAX_TOOL_CALLS = 200
+OUTPUT_LIMIT = 20_000
+_VISIBLE = {"search", "execute"}
+_DOMAINS = {op.domain for op in OPERATIONS.values()}
+_nested_name: ContextVar[str | None] = ContextVar("nested_tool_name", default=None)
+
+
+# Headless currently returns JSON-in-text. Describe only verified, decoded fields.
+_RESULT_SHAPES = {
+    "list_projects": "{projects: [{projectKey, name, ...}]}",
+    "get_project_variables": "{standard, local, ...}",
+    "get_current_instance": "{name, instance_type, dataiku_version?, ...}",
+    "get_insight_settings": "{id, name, type, params, ...} (chart: params.datasetSmartName, params.def)",
+    "get_dataset_metrics": "{refreshed, metrics?: [{metric, lastValues, ...}], ...}",
+    "send_cobuild_message": "{conversation_id, turn_id, status, ...}",
+    "get_cobuild_turn_status": "{conversation_id, turn_id, status, ...}",
+    "list_datasets": "[{name, type, connection, shared}]",
+    "list_recipes": "[{name, type, inputs, outputs}]",
+    "get_dataset_info": "{type?, columns: [{name, type, meaning, comment}], ...}",
+    "get_dataset_sample": "{dataset, columns, types, rows: [[...]], ...}",
+    "list_insights": "{insights: [{id, name, type, listed, owner, tags}]}",
+    "start_cobuild_conversation": "{conversation_id, project_key, ...}",
+}
+
+# A boolean argument can narrow the tool's worst-case effect.
+_FALSE_EFFECTS = {
+    "get_dataset_metrics": ("refresh", "read"),
+    "export_dataset": ("overwrite", "write"),
+    "write_project_library_file": ("overwrite", "write"),
+    "send_cobuild_message": ("allow_edit_project", "write"),
+}
+
+
+class _CodeCatalog(CatalogTransform):
+    async def transform_tools(self, tools):
+        return [tool for tool in tools if tool.name in _VISIBLE]
+
+    async def get_tool(self, name, call_next, *, version=None):
+        if name not in _VISIBLE and name != _nested_name.get():
+            return None
+        return await call_next(name, version=version)
+
+
+def _effect(tool: Tool) -> str:
+    hints = tool.annotations
+    if hints and hints.destructiveHint is False:
+        return "read" if hints.readOnlyHint is True else "write"
+    return "destructive"
+
+
+def _group(tool: Tool) -> str:
+    return tool.fn.__module__.rsplit(".", 1)[-1]
+
+
+def _words(text: str) -> set[str]:
+    return {word.removesuffix("s") for word in re.findall(r"[a-z0-9]+", text.lower())}
+
+
+def _type(schema: dict) -> str:
+    if "anyOf" in schema:
+        return " | ".join(_type(item) for item in schema["anyOf"])
+    if "enum" in schema:
+        return "Literal[" + ", ".join(map(repr, schema["enum"])) + "]"
+    if schema.get("type") == "array":
+        return f"list[{_type(schema.get('items', {}))}]"
+    return {
+        "string": "str",
+        "integer": "int",
+        "number": "float",
+        "boolean": "bool",
+        "object": "dict",
+        "null": "None",
+    }.get(schema.get("type"), "Any")
+
+
+def _parameters(tool: Tool):
+    for name, schema in tool.parameters.get("properties", {}).items():
+        # Python 3.10 can wrap an annotated nullable parameter in a second Optional.
+        branches = schema.get("anyOf", [])
+        if (
+            len(branches) == 2
+            and branches[1] == {"type": "null"}
+            and {"type": "null"} in branches[0].get("anyOf", [])
+        ):
+            schema = {**schema, **branches[0]}
+        yield name, schema
+
+
+def _signature(tool: Tool) -> str:
+    parameters = []
+    for name, schema in _parameters(tool):
+        default = f" = {schema['default']!r}" if "default" in schema else ""
+        parameters.append(f"{name}: {_type(schema)}{default}")
+    schema = tool.output_schema or {}
+    if schema.get("x-fastmcp-wrap-result"):
+        schema = schema["properties"]["result"]
+    fields = schema.get("properties")
+    shape = "{" + ", ".join(fields) + "}" if fields else _RESULT_SHAPES.get(tool.name)
+    suffix = f" -> {shape}" if shape else ""
+    return f"{tool.name}({', '.join(parameters)}){suffix}"
+
+
+def _hit(tool: Tool) -> str:
+    effect = _effect(tool)
+    if effect != "read":
+        effect += ': use execute(access="write")'
+    if condition := _FALSE_EFFECTS.get(tool.name):
+        param, narrower = condition
+        effect += f" ({narrower} with {param}=False)"
+    lines = [f"{_signature(tool)}  # {effect}", tool.description or ""]
+    for name, schema in _parameters(tool):
+        if description := schema.get("description"):
+            if "JSON" in description and "str" in _type(schema).split(" | "):
+                description += " For the text form, pass a JSON string."
+            lines.append(f"{name}: {description}")
+    return "\n    ".join(lines)
+
+
+def _suggest(name: str, tools: list[Tool]) -> list[str]:
+    return get_close_matches(
+        name, [t.name for t in tools if t.name not in _VISIBLE], n=3
+    )
+
+
+# Deployer and Govern operations are catalog IDs passed to the registry tools,
+# which own their schemas, examples and checks. Code mode only points there.
+def _is_operation_id(name: str) -> bool:
+    domain, _, rest = name.partition(".")
+    return domain in _DOMAINS and bool(rest)
+
+
+def _unknown(name: str, tools: list[Tool]) -> str:
+    if _is_operation_id(name):
+        label, nearby = "operation", get_close_matches(name, list(OPERATIONS), n=3)
+    else:
+        label, nearby = "tool", _suggest(name, tools)
+    hint = f" Did you mean {', '.join(nearby)}?" if nearby else ""
+    return f"Unknown {label}: {name}.{hint}"
+
+
+def _operation_hint(name: str) -> str:
+    """Route a domain name or operation ID to the registry tools."""
+    operations = [
+        op for op in OPERATIONS.values() if name in (op.domain, op.operation_id)
+    ]
+    types = "/".join(
+        sorted({t for op in operations for t in op.allowed_instance_types})
+    )
+    transports = "/".join(sorted({t for op in operations for t in op.transports}))
+    profile = (
+        f"Use a configured {types} profile (execute instance=NAME). "
+        f"Supported transports: {transports}."
+    )
+    if name not in OPERATIONS:
+        return (
+            f"Discover {name} operation IDs "
+            'in execute(access="read") with await call_tool("search_operations", '
+            f'{{"domain": "{name}", "query": "KEYWORDS"}}) and return each '
+            f"operation_id and description. {profile}"
+        )
+    operation = operations[0]
+    effect = "destructive" if operation.destructive else operation.effect
+    return (
+        f"{name} ({effect}). Read its schema with "
+        f'await call_tool("describe_operation", {{"operation_id": "{name}"}}), '
+        f'then run it in execute(access="{operation.effect}") with '
+        f'await call_tool("run_{operation.effect}_operation", '
+        f'{{"operation_id": "{name}", "arguments": ARGUMENTS}}). {profile}'
+    )
+
+
+def _call_effect(tool: Tool, params: dict) -> str:
+    if condition := _FALSE_EFFECTS.get(tool.name):
+        param, narrower = condition
+        default = tool.parameters["properties"][param].get("default")
+        if params.get(param, default) is False:
+            return narrower
+    return _effect(tool)
+
+
+def _decode_table(obj: dict) -> dict | list:
+    if obj.keys() != {"columns", "rows"}:
+        return obj
+    columns, rows = obj["columns"], obj["rows"]
+    if (
+        isinstance(columns, list)
+        and all(isinstance(name, str) for name in columns)
+        and len(set(columns)) == len(columns)
+        and isinstance(rows, list)
+        and all(isinstance(row, list) and len(row) == len(columns) for row in rows)
+    ):
+        return [dict(zip(columns, row)) for row in rows]
+    return obj
+
+
+def _nested_search(*args, **kwargs):
+    raise ToolError(
+        'Call Dataiku search directly with {"query": "tool name or keywords"}, '
+        "then call execute with code and access."
+    )
+
+
+def _structure(value: Any) -> str:
+    label = "top-level keys"
+    if isinstance(value, list) and value and isinstance(value[0], dict):
+        value = value[0]
+        label = "row keys"
+    if isinstance(value, dict):
+        keys = [repr(key[:48]) for key in islice(value, 8)]
+        if len(value) > len(keys):
+            keys.append("...")
+        return f"{label}: [{', '.join(keys)}]"
+    return type(value).__name__
+
+
+def _bounded(value: Any, text: str, size: int) -> Any:
+    if size > OUTPUT_LIMIT:
+        return {
+            "truncated": True,
+            "size": size,
+            "limit": OUTPUT_LIMIT,
+            "preview": text[:2000],
+        }
+    return value
 
 
 def add_code_mode(mcp: FastMCP) -> None:
+    catalog = _CodeCatalog()
+
     @mcp.tool(
-        title="Get Tool Schemas",
+        title="Search Dataiku Tools",
         tags={DSS_INDEPENDENT_TOOL_TAG},
         meta=INSTANCE_MANAGEMENT_POLICY,
         annotations={
@@ -41,18 +276,73 @@ def add_code_mode(mcp: FastMCP) -> None:
             "openWorldHint": False,
         },
     )
-    async def get_schema(tools: list[str], ctx: Context) -> dict:
-        """Get the input schemas of named tools before writing a script."""
-        schemas = {}
-        for name in tools:
-            tool = await ctx.fastmcp.get_tool(name)
-            if tool is None:
-                raise NotFoundError(f"Unknown tool: {name}")
-            schemas[name] = tool.parameters
-        return schemas
+    async def search(
+        query: str, ctx: Context, limit: Annotated[int, Field(ge=1)] = 8
+    ) -> str:
+        """Call this tool directly. Find hidden Dataiku tools by exact name or keywords, and Deployer or Govern operations by group or exact ID. Separate exact names with spaces or commas. An empty query lists names by module."""
+        tools = [
+            t for t in await catalog.get_tool_catalog(ctx) if t.name not in _VISIBLE
+        ]
+        if not query.strip():
+            groups = defaultdict(list)
+            for tool in tools:
+                groups[_group(tool)].append(tool.name)
+            groups["operation domains"].extend(_DOMAINS)
+            return "\n".join(
+                f"{group}: {', '.join(sorted(groups[group]))}"
+                for group in sorted(groups)
+            )
+        by_name = {t.name: t for t in tools}
+        names = list(
+            dict.fromkeys(re.split(r"[\s,]+", query.lower().strip(" ,\n\t\r")))
+        )
+        if all(
+            n in by_name or _is_operation_id(n) or ("_" in n and n.isidentifier())
+            for n in names
+        ):
+            entries = []
+            for name in names[:limit]:
+                if name in by_name:
+                    entries.append(_hit(by_name[name]))
+                elif name in OPERATIONS:
+                    entries.append(_operation_hint(name))
+                else:
+                    entries.append(_unknown(name, tools))
+            return "\n\n".join(entries)
+        terms = _words(query)
+        # Whole words only: dotted data IDs such as bp.system.govern_project
+        # are not group names.
+        groups = {
+            part.removesuffix("s") for name in names for part in name.split("-")
+        } & _DOMAINS
+        routes = [_operation_hint(domain) for domain in sorted(groups)]
+        scored = []
+        for tool in tools:
+            score = (
+                3 * len(terms & _words(tool.name))
+                + 2 * len(terms & _words(_group(tool)))
+                + len(terms & _words(tool.description or ""))
+            )
+            if score or tool.name in names:
+                scored.append(
+                    (
+                        tool.name not in names,
+                        -score,
+                        _effect(tool) != "read",
+                        tool.name,
+                        tool,
+                    )
+                )
+        hits = [row[-1] for row in sorted(scored)]
+        if not hits and not routes and query.strip().isidentifier():
+            nearby = _suggest(query.strip().lower(), tools)[:limit]
+            if nearby:
+                return f"Did you mean {', '.join(nearby)}?"
+        entries = routes + [_hit(t) for t in hits[:limit]]
+        return "\n\n".join(entries[:limit]) or "No matches."
 
     @mcp.tool(
-        title="Execute Tool Calls",
+        title="Execute Dataiku Calls",
         tags={DSS_INDEPENDENT_TOOL_TAG},
         meta=INSTANCE_MANAGEMENT_POLICY,
         annotations={
@@ -60,12 +350,63 @@ def add_code_mode(mcp: FastMCP) -> None:
             "destructiveHint": True,
             "openWorldHint": False,
         },
-        timeout=SCRIPT_TIMEOUT_SECONDS,
     )
-    async def execute(code: str, ctx: Context) -> Any:
-        """Batch related reads or a build and verification in sandboxed Python with await call_tool(name, params), then return the needed fields from the decoded results."""
+    async def execute(
+        code: str,
+        ctx: Context,
+        access: Literal["read", "write"],
+        instance: str | None = None,
+    ) -> Any:
+        """Run Python with await call_tool(name, params). Choose read or write access for every script. Use write for mutations, including opening a Cobuild conversation. Return the answer or the write IDs."""
         calls = 0
+        completed = []
+        result_tools = {}
         pending = set()
+        printed = []
+        print_size = 0
+
+        def capture(stream, text):
+            nonlocal print_size
+            if print_size < OUTPUT_LIMIT:
+                printed.append(text[: OUTPUT_LIMIT - print_size])
+            print_size += len(text)
+
+        async def dispatch(name, params):
+            token = _nested_name.set(name)
+            try:
+                if name in OPERATIONS:
+                    raise ToolError(_operation_hint(name))
+                tool = await ctx.fastmcp.get_tool(name)
+                if tool is None:
+                    tools = await catalog.get_tool_catalog(ctx)
+                    raise NotFoundError(_unknown(name, tools))
+                if not isinstance(params, dict):
+                    raise ToolError(
+                        f"Expected an argument dictionary.\n{_signature(tool)}"
+                    )
+                if access == "read" and _call_effect(tool, params) != "read":
+                    raise ToolError(
+                        f'{name} writes. Re-run this script with execute(..., access="write").'
+                    )
+                try:
+                    result = await ctx.fastmcp.call_tool(name, params)
+                except (ToolError, ValidationError, ValueError, TypeError) as exc:
+                    detail = str(exc).replace(
+                        "Use switch_instance", "Use execute(..., instance=NAME)"
+                    )
+                    raise ToolError(
+                        f"{detail[:4000]}\nExpected: {_signature(tool)}"
+                    ) from exc
+                completed.append(name)
+            finally:
+                _nested_name.reset(token)
+            text = result.content[0].text
+            try:
+                value = json.loads(text, object_hook=_decode_table)
+            except json.JSONDecodeError:
+                value = text
+            result_tools[name] = (tool, _structure(value))
+            return value
 
         async def call_tool(name: str, params: dict | None = None) -> Any:
             nonlocal calls
@@ -74,36 +415,59 @@ def add_code_mode(mcp: FastMCP) -> None:
                 raise ToolError(
                     f"Script exceeds the limit of {MAX_TOOL_CALLS} tool calls."
                 )
-            if name in ("execute", "switch_instance"):
+            if name == "search":
+                _nested_search()
+            if name in {"execute", "switch_instance"}:
                 raise ToolError(f"A script cannot call {name}.")
-            # Monty can drop a host callback on cancellation. Own the dispatch task
-            # so it unwinds its request context and releases the nested tool.
-            task = asyncio.create_task(ctx.fastmcp.call_tool(name, params or {}))
+            # Own the callback even if Monty drops its awaiter on cancellation.
+            task = asyncio.create_task(dispatch(name, {} if params is None else params))
             pending.add(task)
             task.add_done_callback(pending.discard)
-            result = await task
-            # Headless tools return JSON as MCP text. Some return plain text.
-            text = result.content[0].text
-            try:
-                return json.loads(text)
-            except json.JSONDecodeError:
-                return text
+            return await task
 
-        async with (
-            AsyncMonty(max_processes=1) as pool,
-            pool.checkout(
-                limits={"max_memory": 100_000_000, "max_feed_duration_secs": 30}
-            ) as sandbox,
-        ):
-            try:
-                return await sandbox.feed_run(
-                    code,
-                    external_lookup={"call_tool": call_tool},
-                    # Stdout carries MCP framing. Only the script result goes to the client.
-                    print_callback=lambda stream, text: None,
+        try:
+            with fail_after(SCRIPT_TIMEOUT_SECONDS):
+                async with (
+                    AsyncMonty(max_processes=1) as pool,
+                    pool.checkout(
+                        limits={"max_memory": 100_000_000, "max_feed_duration_secs": 30}
+                    ) as sandbox,
+                ):
+                    value = await sandbox.feed_run(
+                        code,
+                        external_lookup={
+                            "call_tool": call_tool,
+                            "search": _nested_search,
+                        },
+                        print_callback=capture,
+                    )
+            if value is None and print_size:
+                text = "".join(printed)
+                return _bounded(text, text, print_size)
+            text = value if isinstance(value, str) else to_json(value).decode()
+            return _bounded(value, text, len(text))
+        except Exception as exc:
+            detail = "Script timed out" if isinstance(exc, TimeoutError) else str(exc)
+            if (
+                isinstance(exc, MontyRuntimeError)
+                and isinstance(exc.exception(), (KeyError, AttributeError, TypeError))
+                and result_tools
+            ):
+                results = "\n".join(
+                    f"{_signature(tool)} — {structure}"
+                    for tool, structure in result_tools.values()
                 )
-            finally:
-                for task in pending:
-                    task.cancel()
-                with CancelScope(shield=True):
-                    await asyncio.gather(*pending, return_exceptions=True)
+                detail = (
+                    f"{type(exc.exception()).__name__}. Re-run only the affected read."
+                    f"\nCompleted result structures:\n{results}"
+                )
+            raise ToolError(
+                f"{detail[:8000]}\nCompleted calls: {', '.join(completed) or 'none'}."
+            ) from exc
+        finally:
+            for task in pending:
+                task.cancel()
+            with CancelScope(shield=True):
+                await asyncio.gather(*pending, return_exceptions=True)
+
+    mcp.add_transform(catalog)
