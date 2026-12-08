@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Annotated, Literal
 
+from dataikuapi.dss.cobuild import CobuildConversationMode, CobuildPlan
 from fastmcp import Context
 from pydantic import Field
 
@@ -43,6 +44,7 @@ TURN_WAIT_TIMEOUT_SECONDS = 240
 
 ProjectKey = Annotated[str, Field(description="Must match the conversation's project.")]
 ClientApplication = Literal["dataiku-headless", "dataiku-migrate"]
+ConversationMode = Literal["BUILD", "PLAN"]
 IntelligenceLevel = Literal["LIGHT", "MEDIUM", "HIGH", "VERY_HIGH"]
 
 
@@ -107,10 +109,40 @@ def _require_conversation_entry(
     return entry
 
 
+def _plan_summary(plan: CobuildPlan) -> dict:
+    return omit_empty(
+        {
+            "id": plan.id,
+            "status": plan.status.value,
+            "title": plan.title,
+            "description": plan.description,
+            "milestones": [
+                omit_empty(
+                    {
+                        "id": milestone.id,
+                        "status": milestone.status.value,
+                        "title": milestone.title,
+                        "steps": milestone.steps,
+                        "completion_checklist": milestone.completion_checklist,
+                        "output_description_summary": milestone.output_description_summary,
+                    }
+                )
+                for milestone in plan.milestones
+            ],
+        }
+    )
+
+
 def _terminal_turn_result(
-    conversation_id: str, entry: _Conversation, turn: _Turn, response
+    conversation_id: str,
+    entry: _Conversation,
+    turn: _Turn,
+    response,
+    previous_plan: dict | None,
 ) -> dict:
-    response_type = str(getattr(response, "type", ""))
+    # The SDK returns no response body when detaching a plan.
+    response_type = "plan_detached" if response is None else str(response.type)
+    updated_plan = getattr(response, "updated_plan", None)
     confirmation_requested = bool(
         getattr(response, "is_confirmation_request", False)
         or response_type == "delete_confirmation_request"
@@ -151,6 +183,10 @@ def _terminal_turn_result(
                 "default_answer_set": getattr(response, "default_answer_set", None),
             }
         )
+    if updated_plan is not None:
+        result["plan"] = _plan_summary(updated_plan)
+    elif response is not None and not is_error and previous_plan is not None:
+        result["plan"] = previous_plan
     if is_error:
         result["error_type"] = "cobuild_response"
     return omit_empty(result)
@@ -226,10 +262,31 @@ def _require_current_turn(
     return current_turn
 
 
+def _require_no_pending_input(conversation_id: str, entry: _Conversation) -> None:
+    current_turn = entry.turn
+    if current_turn and current_turn.task.result()["is_confirmation_request"]:
+        status_payload = _turn_status_payload(conversation_id, entry, current_turn)
+        raise ValueError(
+            f"Cobuild conversation '{conversation_id}' has a pending confirmation "
+            f"request with turn_id '{current_turn.id}'. First call "
+            f"get_cobuild_turn_status with {status_payload} and inspect the result, "
+            "then call answer_cobuild_confirmation."
+        )
+    if current_turn and current_turn.task.result()["is_question_request"]:
+        status_payload = _turn_status_payload(conversation_id, entry, current_turn)
+        raise ValueError(
+            f"Cobuild conversation '{conversation_id}' has a pending question "
+            f"request with turn_id '{current_turn.id}'. Call answer_cobuild_question "
+            f"only after retrieving and inspecting get_cobuild_turn_status with "
+            f"{status_payload}."
+        )
+
+
 def _start_turn(conversation_id: str, entry: _Conversation, check, call) -> _Turn:
     _require_turn_available(conversation_id, entry)
 
     check()
+    previous_plan = entry.turn.task.result().get("plan") if entry.turn else None
     turn = _Turn(uuid.uuid4().hex)
 
     def run_turn() -> dict:
@@ -248,7 +305,9 @@ def _start_turn(conversation_id: str, entry: _Conversation, check, call) -> _Tur
                 "is_confirmation_request": False,
                 "is_question_request": False,
             }
-        return _terminal_turn_result(conversation_id, entry, turn, response)
+        return _terminal_turn_result(
+            conversation_id, entry, turn, response, previous_plan
+        )
 
     turn.task = asyncio.create_task(run_cobuild_blocking(run_turn))
     entry.turn = turn
@@ -374,6 +433,7 @@ async def send_cobuild_message(
         list[str] | None, Field(description="Skill names from list_cobuild_skills.")
     ] = None,
     intelligence_level: IntelligenceLevel | None = None,
+    conversation_mode: ConversationMode = "BUILD",
 ) -> str:
     """Ask Cobuild to inspect a project, or to build or change assets."""
     conversation_id = _require_non_empty_string(conversation_id, "conversation_id")
@@ -382,28 +442,14 @@ async def send_cobuild_message(
     folder_ids = require_non_empty_strings(
         allow_edit_managed_folder_contents or [], "allow_edit_managed_folder_contents"
     )
+    if conversation_mode == "PLAN" and (allow_edit_project or folder_ids):
+        raise ValueError("Project and folder edit grants require BUILD mode.")
     skill_names = require_non_empty_strings(skills or [], "skills")
     await ctx.info(f"Sending Cobuild message to conversation {conversation_id}...")
     entry = _require_conversation_entry(conversation_id, project_key)
 
     def check():
-        current_turn = entry.turn
-        if current_turn and current_turn.task.result()["is_confirmation_request"]:
-            status_payload = _turn_status_payload(conversation_id, entry, current_turn)
-            raise ValueError(
-                f"Cobuild conversation '{conversation_id}' has a pending confirmation "
-                f"request with turn_id '{current_turn.id}'. First call "
-                f"get_cobuild_turn_status with {status_payload} and inspect the result, "
-                "then call answer_cobuild_confirmation."
-            )
-        if current_turn and current_turn.task.result()["is_question_request"]:
-            status_payload = _turn_status_payload(conversation_id, entry, current_turn)
-            raise ValueError(
-                f"Cobuild conversation '{conversation_id}' has a pending question "
-                f"request with turn_id '{current_turn.id}'. Call answer_cobuild_question "
-                f"only after retrieving and inspecting get_cobuild_turn_status with "
-                f"{status_payload}."
-            )
+        _require_no_pending_input(conversation_id, entry)
 
     def call():
         entry.sdk_conversation.client = get_dss_client(entry.client_application)
@@ -413,7 +459,93 @@ async def send_cobuild_message(
             allow_edit_managed_folder_contents=folder_ids,
             skills=skill_names,
             intelligence_level=intelligence_level,
+            conversation_mode=CobuildConversationMode(conversation_mode),
         )
+
+    turn = _start_turn(conversation_id, entry, check, call)
+    return compact_json(await _wait_for_turn(conversation_id, entry, turn))
+
+
+@mcp.tool(
+    meta=PROJECT_EDIT_POLICY,
+    title="Approve Cobuild Plan",
+    annotations={
+        "readOnlyHint": False,
+        "destructiveHint": True,
+        "idempotentHint": False,
+        "openWorldHint": False,
+    },
+)
+async def approve_cobuild_plan(
+    conversation_id: str,
+    project_key: ProjectKey,
+    turn_id: Annotated[
+        str, Field(description="Current turn holding the reviewed draft.")
+    ],
+    allow_edit_project: bool = False,
+    allow_edit_managed_folder_contents: Annotated[
+        list[str] | None,
+        Field(
+            description="Managed folder IDs whose files Cobuild may modify this turn."
+        ),
+    ] = None,
+    intelligence_level: IntelligenceLevel | None = None,
+) -> str:
+    """Approve a reviewed draft and start executing it in Cobuild."""
+    conversation_id = _require_non_empty_string(conversation_id, "conversation_id")
+    project_key = _require_non_empty_string(project_key, "project_key")
+    turn_id = _require_non_empty_string(turn_id, "turn_id")
+    entry = _require_conversation_entry(conversation_id, project_key)
+    folder_ids = require_non_empty_strings(
+        allow_edit_managed_folder_contents or [], "allow_edit_managed_folder_contents"
+    )
+
+    def check():
+        current_turn = _require_current_turn(conversation_id, entry, turn_id)
+        _require_no_pending_input(conversation_id, entry)
+        result = current_turn.task.result()
+        if (
+            result["status"] != "completed"
+            or result.get("plan", {}).get("status") != "DRAFT"
+        ):
+            raise ValueError(
+                "The current turn does not hold a draft Cobuild plan to approve."
+            )
+
+    def call():
+        entry.sdk_conversation.client = get_dss_client(entry.client_application)
+        return entry.sdk_conversation.approve_plan(
+            allow_edit_project=allow_edit_project,
+            allow_edit_managed_folder_contents=folder_ids,
+            intelligence_level=intelligence_level,
+        )
+
+    turn = _start_turn(conversation_id, entry, check, call)
+    return compact_json(await _wait_for_turn(conversation_id, entry, turn))
+
+
+@mcp.tool(
+    meta=PROJECT_EDIT_POLICY,
+    title="Detach Cobuild Plan",
+    annotations={
+        "readOnlyHint": False,
+        "destructiveHint": True,
+        "idempotentHint": False,
+        "openWorldHint": False,
+    },
+)
+async def detach_cobuild_plan(conversation_id: str, project_key: ProjectKey) -> str:
+    """Discard the attached plan and return to Cobuild Build mode."""
+    conversation_id = _require_non_empty_string(conversation_id, "conversation_id")
+    project_key = _require_non_empty_string(project_key, "project_key")
+    entry = _require_conversation_entry(conversation_id, project_key)
+
+    def check():
+        _require_no_pending_input(conversation_id, entry)
+
+    def call():
+        entry.sdk_conversation.client = get_dss_client(entry.client_application)
+        entry.sdk_conversation.detach_plan()
 
     turn = _start_turn(conversation_id, entry, check, call)
     return compact_json(await _wait_for_turn(conversation_id, entry, turn))

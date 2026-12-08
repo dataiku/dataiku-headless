@@ -21,6 +21,7 @@ import threading
 from types import SimpleNamespace
 
 import pytest
+from dataikuapi.dss.cobuild import CobuildAssistantResponse, CobuildConversationMode
 from dataiku_mcp.config import request
 from dataiku_mcp.tools import cobuild
 
@@ -72,6 +73,9 @@ class Conversation:
         self.send_calls = []
         self.folder_grants = []
         self.message_options = []
+        self.conversation_modes = []
+        self.approve_calls = []
+        self.detach_calls = 0
         self.answer_calls = []
         self.question_answer_calls = []
         self.next_send = Response()
@@ -98,9 +102,11 @@ class Conversation:
         allow_edit_managed_folder_contents=None,
         skills=None,
         intelligence_level=None,
+        conversation_mode=CobuildConversationMode.BUILD,
     ):
         self.folder_grants.append(allow_edit_managed_folder_contents)
         self.message_options.append((skills, intelligence_level))
+        self.conversation_modes.append(conversation_mode)
         self.send_calls.append((message, allow_edit_project))
         self.started.set()
         if self.release:
@@ -110,6 +116,22 @@ class Conversation:
         self.pending_confirmation = self.next_send.is_confirmation_request
         self.pending_question = self.next_send.is_question_request
         return self.next_send
+
+    def approve_plan(
+        self,
+        *,
+        allow_edit_project,
+        allow_edit_managed_folder_contents,
+        intelligence_level,
+    ):
+        self.approve_calls.append(allow_edit_project)
+        self.started.set()
+        if self.release:
+            self.release.wait(timeout=5)
+        return plan_response("ACTIVE", "Build the revised fixture")
+
+    def detach_plan(self):
+        self.detach_calls += 1
 
     def answer_confirmation(self, choice):
         if not self.pending_confirmation:
@@ -266,6 +288,76 @@ def test_selecting_a_discovered_skill_applies_only_to_that_message(environment):
         (["PROJECT.fixture"], "HIGH"),
         ([], None),
     ]
+
+
+def plan_response(status, title):
+    return CobuildAssistantResponse(
+        {
+            "type": "assistant_message",
+            "message": title,
+            "updatedPlan": {
+                "id": "plan-1",
+                "status": status,
+                "title": title,
+                "milestones": [
+                    {
+                        "id": "milestone-1",
+                        "status": "NOT_STARTED",
+                        "title": "Create a wiki article",
+                        "steps": "Write the fixture.",
+                    }
+                ],
+            },
+        }
+    )
+
+
+def test_review_latest_draft_and_recover_approval_before_detaching(
+    environment, monkeypatch
+):
+    client, _ = environment
+
+    async def scenario():
+        started = await start()
+        scope = {
+            "conversation_id": started["conversation_id"],
+            "project_key": "PROJECT",
+        }
+        client.conversation.next_send = plan_response("DRAFT", "First draft")
+        first = await send(conversation_mode="PLAN")
+        assert first["plan"]["milestones"][0]["steps"] == "Write the fixture."
+        client.conversation.next_send = plan_response("DRAFT", "Revised draft")
+        revised = await send(conversation_mode="PLAN")
+        assert revised["plan"]["title"] == "Revised draft"
+        with pytest.raises(ValueError, match="not the current turn_id"):
+            await cobuild.approve_cobuild_plan(
+                **scope, turn_id=first["turn_id"], allow_edit_project=True
+            )
+
+        client.conversation.release = threading.Event()
+        monkeypatch.setattr(cobuild, "TURN_WAIT_TIMEOUT_SECONDS", 0)
+        pending = json.loads(
+            await cobuild.approve_cobuild_plan(
+                **scope, turn_id=revised["turn_id"], allow_edit_project=True
+            )
+        )
+        assert pending["status"] in {"queued", "in_progress"}
+        with pytest.raises(ValueError, match="current turn"):
+            await cobuild.detach_cobuild_plan(**scope)
+        client.conversation.release.set()
+        assert (await wait_for_terminal(pending["turn_id"]))["plan"][
+            "status"
+        ] == "ACTIVE"
+
+        monkeypatch.setattr(cobuild, "TURN_WAIT_TIMEOUT_SECONDS", 1)
+        detached = json.loads(await cobuild.detach_cobuild_plan(**scope))
+        assert detached["response_type"] == "plan_detached"
+        assert "plan" not in detached
+
+    run(scenario())
+    assert client.conversation.conversation_modes == [CobuildConversationMode.PLAN] * 2
+    assert client.conversation.approve_calls == [True]
+    assert client.conversation.detach_calls == 1
 
 
 def test_confirmation_uses_the_exact_current_turn(environment):

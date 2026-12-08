@@ -54,7 +54,7 @@ Your work lives in Dataiku, where you can review and continue it.
 - **Monitor:** review pipeline runs, agent evaluation results, and API service
   health, and test deployed API endpoints.
 - **Manage and customize your Dataiku environment:** inspect connections, organize projects, manage
-  code environments, inspect global tags, develop plugins, and manage users.
+  code environments, develop plugins, and manage users.
 
 Build in a Dataiku Design environment, then publish and deploy to configured
 production environments (Automation nodes and API infrastructures) through the  Deployer. Headless lets you work across
@@ -88,8 +88,11 @@ predictions for new patients:
 
 Dataiku Headless connects your AI assistant to Dataiku through MCP and provides
 skills that guide the assistant through inspection, building, and verification.
-Cobuild handles changes to project logic. You can return to an ongoing Cobuild
-conversation, answer its questions, and review the resulting project.
+Cobuild handles changes to project logic and can edit files in authorized managed
+folders. You can return to an ongoing Cobuild conversation, answer its questions,
+and review the resulting project. Select a DSS Agent Skill or intelligence level
+when sending a Cobuild request that needs one. In Plan mode, review and revise
+Cobuild’s proposed milestones before approving the build.
 
 For detailed workflows, see the [agent skill guide](skills/dataiku-headless/SKILL.md).
 

@@ -52,6 +52,13 @@ Do not use this guide when:
 11. If Cobuild returns a question request, call `get_cobuild_turn_status` with its exact `turn_id`, then inspect its retained `question` object before using `answer_cobuild_question`.
 12. If an answer returns "No pending question/confirmation found," do not retry. Inspect the project or UI state, then continue the same conversation with a new message if appropriate.
 
+## Plan Then Build
+
+1. Use `send_cobuild_message` with `conversation_mode="PLAN"` to draft or revise a plan. Leave edit grants unset. The completed turn can include the latest observed `plan` and its milestones.
+2. Show the draft to the user. After approval, call `approve_cobuild_plan` with the current reviewed `turn_id` and only the edit grants needed to execute it. DSS approves the current server-side draft; avoid editing the same conversation in the UI while reviewing or approving it through Headless.
+3. Poll a pending approval turn just like a message. The plan returned at the end of a turn reports the latest milestone states observed through that turn. Verify saved assets directly.
+4. To leave a draft without executing it or start planning again after an active plan, call `detach_cobuild_plan`. Detaching leaves previously saved assets in place.
+
 ## Prompt Guidance
 
 - When the user requests a Dataiku Agent Skill, use `list_cobuild_skills` for the conversation and pass the returned `name` in `skills`. The list reflects skills configured for Cobuild in Dataiku. Creating a Dataiku Agent Skill alone does not make it selectable. Selection applies to one message.
@@ -73,6 +80,8 @@ Do not use this guide when:
 | Start a new Cobuild conversation for a project | `start_cobuild_conversation` |
 | Discover available Dataiku Agent Skills | `list_cobuild_skills` |
 | Continue a Cobuild conversation | `send_cobuild_message` |
+| Execute a reviewed draft | `approve_cobuild_plan` |
+| Return to Build mode without an attached plan | `detach_cobuild_plan` |
 | Approve or cancel a Cobuild delete confirmation request | `answer_cobuild_confirmation` |
 | Answer a Cobuild question request | `answer_cobuild_question` |
 | Wait for or recover a retained Cobuild operation | `get_cobuild_turn_status` |
