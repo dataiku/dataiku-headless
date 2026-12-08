@@ -12,8 +12,8 @@ the decision applies. [Items in Dataiku Govern](https://doc.dataiku.com/dss/late
 
 ## Find the right record
 
-Search for an existing artifact before creating one for a DSS asset. A Govern
-project can exist before it is linked to DSS. When governing a hierarchy, start
+Search for an existing artifact before creating one for a Dataiku asset. A Govern
+project can exist before it is linked to a Dataiku project. When governing a hierarchy, start
 with the parent. Hiding a parent also hides its children. Their records still exist.
 
 1. Use `search_artifacts` with a name or field filter. Set `include_workflow` to

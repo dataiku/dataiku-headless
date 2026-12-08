@@ -7,15 +7,22 @@ description: Choose a workflow for governed records, signoffs, blueprint design,
 
 Use Govern to manage the record of a project, model, or other governed item.
 Govern calls that record an *artifact*. Its blueprint version defines its fields,
-workflow steps, and views. To build datasets or recipes in a DSS project, use
-Cobuild on the Design node.
+workflow steps, and views.
+
+Use Govern operations to design blueprints and review gates, update artifact
+documentation and evidence, request review, and check the outcome. When a
+workflow calls for a person’s decision, direct the designated reviewer to sign in
+to Govern and approve or reject under their own login. Use the API to record a
+decision only when the user explicitly authorizes automated decisions and
+designates the configured global API key as an approver.
 
 | What do you want to do? | Guide |
 | --- | --- |
 | Find a governed item, update evidence, or edit the reviewers on its Overview page | [Artifacts](./govern/artifacts.md) |
-| Govern a synced DSS item, such as a project, model, agent, or bundle | [Govern a synced item](./govern/artifacts.md#govern-a-synced-item) |
-| Advance a step, configure a review gate, or record feedback or approval | [Workflow and signoffs](./govern/signoffs.md) |
+| Govern a synced Dataiku item, such as a project, model, agent, or bundle | [Govern a synced item](./govern/artifacts.md#govern-a-synced-item) |
+| Configure a review gate, request review, check the outcome, or advance a step | [Workflow and signoffs](./govern/signoffs.md) |
 | Change the fields, layout, or hooks for a type of governed item | [Blueprint design](./govern/blueprints.md) |
+| Build or modify assets in the underlying Dataiku project | [Cobuild on Design](./cobuild.md) |
 | Check licensed profiles or manage Govern accounts and groups | [Users and groups](./govern/users-and-groups.md) |
 | Change who holds a role or what they can access | [Roles and permissions](./govern/roles-and-permissions.md) |
 | Build a dashboard across governed items | [Custom pages](./govern/custom-pages.md) |
@@ -62,7 +69,8 @@ specific missing option before attempting a write.
 ## Coverage
 
 Use the Govern UI to [govern a synced item](./govern/artifacts.md#govern-a-synced-item).
-Once linked, Headless can manage the governed artifact’s workflow and sign-offs.
+Once linked, use Govern operations to manage the artifact’s workflow and track
+sign-offs.
 
 Use the Govern UI to read an artifact’s timeline, edit its [artifact-specific role
 assignments](./govern/roles-and-permissions.md), configure auto-governance, and
