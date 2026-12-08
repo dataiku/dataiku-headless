@@ -89,9 +89,7 @@ class AgentSelection(OperationArguments):
         return selection
 
     def is_filtered(self):
-        return any(
-            value not in (None, False, [], {}) for value in self.model_dump().values()
-        )
+        return bool(self.model_dump(exclude_none=True))
 
 
 def _selection(value):

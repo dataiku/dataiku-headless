@@ -121,6 +121,7 @@ after either action.
 
 Use `evaluate_alerts` when evaluation is requested. Select the agent filter
 explicitly; evaluating all writable agents requires `scope="all_writable_agents"`.
+Use `favorites: true` in the filter for favorites or `favorites: false` for non-favorites.
 The usual `DUE` mode processes pending intervals. Forced modes invalidate affected
 historical occurrences and can create replacements with new IDs and no inherited
 acknowledgements.

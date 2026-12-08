@@ -185,9 +185,23 @@ def test_monitoring_defaults_are_inactive(boundary):
     assert body["includeInUptimeTests"] is False
 
 
-def test_empty_evaluation_filter_requires_explicit_scope():
+@pytest.mark.parametrize("agent_filter", [None, {}, {"favorites": None}])
+def test_empty_evaluation_filter_requires_explicit_scope(agent_filter):
+    operation = get_operation("agent-management.evaluate_alerts")
+    arguments = operation.validate({"agent_filter": agent_filter})
     with pytest.raises(ValueError, match="scope"):
-        asyncio.run(am.evaluate_alerts())
+        asyncio.run(operation.handler(**arguments))
+
+
+@pytest.mark.parametrize("favorites", [True, False])
+def test_evaluate_alerts_filters_on_favorites(boundary, favorites):
+    operation = get_operation("agent-management.evaluate_alerts")
+    arguments = operation.validate({"agent_filter": {"favorites": favorites}})
+
+    result = asyncio.run(operation.handler(**arguments))
+
+    assert result == {"queued_agent_count": 2}
+    assert json.loads(boundary[-1].body) == {"favorites": favorites}
 
 
 def test_alert_subject_is_immutable():
