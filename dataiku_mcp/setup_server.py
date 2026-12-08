@@ -207,9 +207,10 @@ def _test_connection(values: dict) -> None:
             no_check_certificate=values["no_check_certificate"],
         )
         client._session.request = partial(client._session.request, timeout=15)
-        client.get_auth_info()
         if values["instance_type"] == "agent-management":
             client.list_platforms()
+        else:
+            client.get_auth_info()
         if values["instance_type"] == "govern":
             verified_govern_info(client)
     except SSLError:

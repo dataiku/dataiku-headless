@@ -22,6 +22,7 @@ from urllib.request import Request, urlopen
 from types import SimpleNamespace
 
 import pytest
+from requests import Response, Session
 from requests.exceptions import SSLError
 
 from dataiku_mcp import setup_server
@@ -578,20 +579,23 @@ def test_connection_probe_uses_correct_sdk_credential_and_bounded_request(
 
 def test_agent_management_requires_product_connection_test(manager, monkeypatch):
     calls = []
-    client = SimpleNamespace(
-        _session=SimpleNamespace(request=lambda *a, **k: None, close=lambda: None),
-        get_auth_info=lambda: {},
-        list_platforms=lambda: calls.append("platforms"),
-    )
+
+    def request(self, method, url, *, timeout=None, **kwargs):
+        calls.append((method, url, timeout))
+        response = Response()
+        response.status_code = 200
+        response._content = b"[]" if url.endswith("/platforms") else b"{}"
+        return response
+
     monkeypatch.setattr(setup_server, "_test_connection", _test_connection)
-    monkeypatch.setattr(
-        setup_server.dataikuapi, "AgentManagementClient", lambda *a, **k: client
-    )
+    monkeypatch.setattr(Session, "request", request)
     form = candidate(instance_type="agent-management")
     assert post(manager, action="save", **form)[0] == 400
     status, tested = post(manager, action="test", **form)
     assert status == 200
-    assert calls == ["platforms"]
+    assert calls == [
+        ("GET", f"{form['url']}/dip/publicapi/agent-management/platforms", 15)
+    ]
     assert (
         post(manager, action="save", validation_id=tested["validation_id"], **form)[0]
         == 200
@@ -639,6 +643,7 @@ def test_tls_setup_errors_are_consistent_and_sanitized(
             request=lambda *a, **k: None, close=lambda: closed.append(True)
         ),
         get_auth_info=fail,
+        list_platforms=fail,
     )
     factory = {
         "govern": "GovernClient",
