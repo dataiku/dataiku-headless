@@ -360,6 +360,30 @@ def test_review_latest_draft_and_recover_approval_before_detaching(
     assert client.conversation.detach_calls == 1
 
 
+def test_plan_approval_requires_a_snapshot_from_the_current_turn(environment):
+    client, _ = environment
+
+    async def scenario():
+        started = await start()
+        client.conversation.next_send = plan_response("DRAFT", "First draft")
+        assert (await send(conversation_mode="PLAN"))["plan"]["status"] == "DRAFT"
+
+        # The SDK also returns no updated plan when the server discards it.
+        client.conversation.next_send = Response("No plan update")
+        current = await send(conversation_mode="PLAN")
+        assert "plan" not in current
+        with pytest.raises(ValueError, match="draft Cobuild plan"):
+            await cobuild.approve_cobuild_plan(
+                started["conversation_id"],
+                "PROJECT",
+                current["turn_id"],
+                allow_edit_project=True,
+            )
+
+    run(scenario())
+    assert client.conversation.approve_calls == []
+
+
 def test_confirmation_uses_the_exact_current_turn(environment):
     client, _ = environment
     client.conversation.next_send = Response("delete?", is_confirmation_request=True)

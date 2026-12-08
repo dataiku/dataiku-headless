@@ -134,11 +134,7 @@ def _plan_summary(plan: CobuildPlan) -> dict:
 
 
 def _terminal_turn_result(
-    conversation_id: str,
-    entry: _Conversation,
-    turn: _Turn,
-    response,
-    previous_plan: dict | None,
+    conversation_id: str, entry: _Conversation, turn: _Turn, response
 ) -> dict:
     # The SDK returns no response body when detaching a plan.
     response_type = "plan_detached" if response is None else str(response.type)
@@ -185,8 +181,6 @@ def _terminal_turn_result(
         )
     if updated_plan is not None:
         result["plan"] = _plan_summary(updated_plan)
-    elif response is not None and not is_error and previous_plan is not None:
-        result["plan"] = previous_plan
     if is_error:
         result["error_type"] = "cobuild_response"
     return omit_empty(result)
@@ -286,7 +280,6 @@ def _start_turn(conversation_id: str, entry: _Conversation, check, call) -> _Tur
     _require_turn_available(conversation_id, entry)
 
     check()
-    previous_plan = entry.turn.task.result().get("plan") if entry.turn else None
     turn = _Turn(uuid.uuid4().hex)
 
     def run_turn() -> dict:
@@ -305,9 +298,7 @@ def _start_turn(conversation_id: str, entry: _Conversation, check, call) -> _Tur
                 "is_confirmation_request": False,
                 "is_question_request": False,
             }
-        return _terminal_turn_result(
-            conversation_id, entry, turn, response, previous_plan
-        )
+        return _terminal_turn_result(conversation_id, entry, turn, response)
 
     turn.task = asyncio.create_task(run_cobuild_blocking(run_turn))
     entry.turn = turn
@@ -509,7 +500,8 @@ async def approve_cobuild_plan(
             or result.get("plan", {}).get("status") != "DRAFT"
         ):
             raise ValueError(
-                "The current turn does not hold a draft Cobuild plan to approve."
+                "The current turn does not hold a draft Cobuild plan to approve. "
+                "Ask Cobuild in PLAN mode to update the draft, then review it."
             )
 
     def call():
