@@ -20,20 +20,26 @@ import json
 import threading
 from types import SimpleNamespace
 from dataclasses import replace
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 import pytest
 import requests
 from dataiku_mcp import auth
 from dataiku_mcp.config import request
 from dataiku_mcp.operations.catalog import _AGENT_MANAGEMENT_OPERATIONS, get_operation
 from dataiku_mcp.operations.handlers import agent_management as am
+from dataiku_mcp.tools import connections
 from tests.test_instance_policy import _instance
 
 SECRET = "test-secret"
 
 
 @pytest.fixture
-def boundary(monkeypatch):
+def admin_access():
+    return True
+
+
+@pytest.fixture
+def boundary(monkeypatch, admin_access):
     monkeypatch.setattr(
         request, "get_pinned_instance", lambda: _instance("agent-management")
     )
@@ -45,15 +51,29 @@ def boundary(monkeypatch):
         assert threading.get_ident() != main
         calls.append(prepared)
         path = urlsplit(prepared.url).path
+        status = 200
         payload = {"id": "created", "password": SECRET}
         if path.endswith("/instance-info"):
             payload = {"nodeType": "DESIGN", "dssVersion": "15.3"}
         elif path.endswith("/auth/info"):
             payload = {"authIdentifier": "caller"}
-        elif "/connections/" in path:
-            payload = {}
-        elif "/users/" in path or "/groups/" in path:
-            payload = []
+        elif not admin_access and "/admin/" in path:
+            status = 403
+            payload = {"message": "Admin access required"}
+        elif path.endswith("/connections/get-names"):
+            connection_type = parse_qs(urlsplit(prepared.url).query)["type"][0]
+            payload = {
+                "Databricks": ["monitoring"],
+                "DatabricksVolume": ["monitoring", "workspace-volume"],
+                "DatabricksModelDeployment": ["agent-workspace"],
+                "SnowflakeAgents": ["snowflake-agents"],
+            }.get(connection_type, [])
+        elif path.endswith(("/users", "/users/")):
+            payload = [{"login": "operator", "displayName": "Agent Operator"}]
+        elif path.endswith("/admin/groups/"):
+            payload = [{"name": "operators", "description": "Agent operators"}]
+        elif path.endswith("/groups"):
+            payload = [{"name": "operators"}]
         elif path.endswith("/executors"):
             payload = {"executors": []}
         elif path.endswith("/platforms"):
@@ -115,7 +135,7 @@ def boundary(monkeypatch):
         elif path.endswith("/result"):
             payload = {"result": {"value": 0}, "logs": [SECRET]}
         response = requests.Response()
-        response.status_code = 200
+        response.status_code = status
         response._content = json.dumps(payload).encode()
         return response
 
@@ -130,6 +150,110 @@ def test_public_sdk_boundary(boundary, operation):
     result = asyncio.run(operation.handler(**operation.validate(operation.example)))
     assert boundary
     assert SECRET not in json.dumps(result, default=str)
+
+
+@pytest.mark.parametrize("admin_access", [False])
+def test_list_connections_labels_unfiltered_results(boundary):
+    assert asyncio.run(am.list_connections()) == [
+        {"name": "monitoring", "type": "Databricks", "category": "sql_dbs"},
+        {
+            "name": "agent-workspace",
+            "type": "DatabricksModelDeployment",
+            "category": "external_ml_model_providers",
+        },
+        {
+            "name": "snowflake-agents",
+            "type": "SnowflakeAgents",
+            "category": "agent_providers",
+        },
+    ]
+    assert boundary
+    assert {urlsplit(req.url).path for req in boundary} == {
+        "/dip/publicapi/connections/get-names"
+    }
+
+
+@pytest.mark.parametrize(
+    ("connection_type", "category", "names"),
+    [
+        (
+            "DatabricksModelDeployment",
+            "external_ml_model_providers",
+            ["agent-workspace"],
+        ),
+        ("Databricks", "sql_dbs", ["monitoring"]),
+        ("SnowflakeAgents", "agent_providers", ["snowflake-agents"]),
+        ("Bedrock", "llm_providers", []),
+    ],
+)
+@pytest.mark.parametrize("admin_access", [False])
+def test_list_connections_filters_and_labels_types(
+    boundary, connection_type, category, names
+):
+    operation = get_operation("agent-management.list_connections")
+    arguments = operation.validate({"connection_type": connection_type})
+
+    assert asyncio.run(operation.handler(**arguments)) == [
+        {"name": name, "type": connection_type, "category": category} for name in names
+    ]
+    assert [req.path_url for req in boundary] == [
+        f"/dip/publicapi/connections/get-names?type={connection_type}"
+    ]
+
+
+@pytest.mark.parametrize("admin_access", [False])
+def test_list_connections_matches_design_category_discovery(boundary):
+    async def info(_message):
+        pass
+
+    category = "agent_providers"
+    operation = get_operation("agent-management.list_connections")
+    arguments = operation.validate({"connection_category": category})
+    result = asyncio.run(operation.handler(**arguments))
+    agent_management_requests = [req.path_url for req in boundary]
+    boundary.clear()
+
+    design = json.loads(
+        asyncio.run(
+            connections.list_connections(
+                SimpleNamespace(info=info), connection_category=category
+            )
+        )
+    )["connections"]
+    assert result == [
+        {
+            "name": "snowflake-agents",
+            "type": "SnowflakeAgents",
+            "category": category,
+        }
+    ]
+    assert result == [dict(zip(design["columns"], row)) for row in design["rows"]]
+    assert agent_management_requests == [req.path_url for req in boundary]
+
+
+def test_list_connections_rejects_combined_filters(boundary):
+    with pytest.raises(ValueError, match="Provide only one"):
+        asyncio.run(am.list_connections("Databricks", "sql_dbs"))
+    assert not boundary
+
+
+@pytest.mark.parametrize("admin_access", [True, False])
+def test_directory_results_match_caller_permissions(boundary, admin_access):
+    assert asyncio.run(am.list_users()) == [
+        {"login": "operator", "display_name": "Agent Operator"}
+    ]
+    expected_group = {"name": "operators"}
+    if admin_access:
+        expected_group["description"] = "Agent operators"
+    assert asyncio.run(am.list_groups()) == [expected_group]
+
+    paths = [urlsplit(req.url).path.removeprefix("/dip/publicapi") for req in boundary]
+    assert paths == [
+        "/admin/general-settings",
+        "/admin/users/" if admin_access else "/users",
+        "/admin/general-settings",
+        "/admin/groups/" if admin_access else "/groups",
+    ]
 
 
 def test_alert_update_example_renames_without_changing_other_settings(boundary):

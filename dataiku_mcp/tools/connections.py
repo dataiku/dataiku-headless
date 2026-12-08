@@ -14,7 +14,7 @@
 
 """Dataiku connection discovery and inspection tools."""
 
-from typing import Annotated, Literal
+from typing import Annotated
 
 from fastmcp import Context
 from pydantic import Field
@@ -23,91 +23,19 @@ from ..instance_policy import ADMIN_POLICY
 from ..server import mcp
 from ..executors import run_blocking
 from dataiku_mcp.utils.serialization import columnar, compact_json, omit_empty
+from ..utils.connections import (
+    KNOWN_CONNECTION_TYPES,
+    ConnectionCategoryFilter,
+    ConnectionTypeFilter,
+    connection_types_to_query,
+    discover_connections,
+)
 from ..auth import get_dss_client
 from dataiku_mcp.utils.validation import (
     require_non_empty_string as _require_non_empty_string,
 )
 
 from dataiku_mcp.utils.redaction import redact_sensitive_data as _redact_sensitive_data
-
-
-_CONNECTION_TYPES_BY_CATEGORY = {
-    "object_storage": ["EC2", "GCS", "Azure", "HDFS"],
-    "local_server": ["Filesystem", "FTP", "SSH"],
-    "sql_dbs": [
-        "Snowflake",
-        "BigQuery",
-        "Redshift",
-        "Synapse",
-        "Athena",
-        "Databricks",
-        "FabricWarehouse",
-        "PostgreSQL",
-        "MySQL",
-        "SQLServer",
-        "Oracle",
-        "Teradata",
-        "Vertica",
-        "Greenplum",
-        "Trino",
-        "JDBC",
-        "AlloyDB",
-        "SAPHANA",
-        "Netezza",
-        "Denodo",
-    ],
-    "nosql_search": ["MongoDB", "ElasticSearch", "Cassandra"],
-    "vector_stores": ["AzureAISearch", "Pinecone", "MilvusRemote"],
-    "llm_providers": [
-        "OpenAI",
-        "AzureOpenAI",
-        "AzureLLM",
-        "Bedrock",
-        "VertexAILLM",
-        "SnowflakeCortex",
-        "MistralAI",
-        "Anthropic",
-        "Cohere",
-        "SageMaker-GenericLLM",
-        "CustomLLM",
-        "AzureAIFoundry",
-        "HuggingFaceLocal",
-        "NVIDIA-NIM",
-        "StabilityAI",
-        "DatabricksLLM",
-    ],
-    "external_ml_model_providers": [
-        "SageMaker",
-        "VertexAIModelDeployment",
-        "DatabricksModelDeployment",
-        "AzureML",
-    ],
-    "other": ["RemoteMCP", "iceberg", "SharePointOnline", "TreasureData"],
-}
-_KNOWN_CONNECTION_TYPES = [
-    connection_type
-    for connection_types in _CONNECTION_TYPES_BY_CATEGORY.values()
-    for connection_type in connection_types
-]
-ConnectionCategory = Literal[
-    "all",
-    "object_storage",
-    "local_server",
-    "sql_dbs",
-    "nosql_search",
-    "vector_stores",
-    "llm_providers",
-    "external_ml_model_providers",
-    "other",
-]
-_KNOWN_CONNECTION_TYPES_SET = set(_KNOWN_CONNECTION_TYPES)
-
-
-def _get_connection_category(connection_type: str) -> str | None:
-    for category, connection_types in _CONNECTION_TYPES_BY_CATEGORY.items():
-        if connection_type in connection_types:
-            return category
-    return None
 
 
 @mcp.tool(
@@ -121,53 +49,23 @@ def _get_connection_category(connection_type: str) -> str | None:
 )
 async def list_connections(
     ctx: Context,
-    connection_type: Annotated[
-        str,
-        Field(
-            description='One Dataiku connection type, e.g. "S3". Mutually exclusive with connection_category.'
-        ),
-    ] = "all",
-    connection_category: ConnectionCategory = "all",
+    connection_type: ConnectionTypeFilter = "all",
+    connection_category: ConnectionCategoryFilter = "all",
 ) -> str:
     """Discover which connections exist before choosing where a new asset should live."""
     connection_type = _require_non_empty_string(connection_type, "connection_type")
-    if connection_type != "all" and connection_category != "all":
-        raise ValueError(
-            "Provide only one of 'connection_type' or 'connection_category', not both"
-        )
-
-    category_connection_types = (
-        _CONNECTION_TYPES_BY_CATEGORY[connection_category]
-        if connection_category != "all"
-        else _KNOWN_CONNECTION_TYPES
-    )
+    types_to_query = connection_types_to_query(connection_type, connection_category)
 
     await ctx.info(
         "Listing Dataiku connections "
         f"(type={connection_type}, category={connection_category})..."
     )
 
-    def _run():
-        client = get_dss_client()
-        types_to_query = (
-            [connection_type] if connection_type != "all" else category_connection_types
+    connections = await run_blocking(
+        lambda: discover_connections(
+            get_dss_client().list_connections_names, types_to_query
         )
-        seen: set[str] = set()
-        connections = []
-        for t in types_to_query:
-            for name in client.list_connections_names(t):
-                if name not in seen:
-                    seen.add(name)
-                    connections.append(
-                        {
-                            "name": name,
-                            "type": t,
-                            "category": _get_connection_category(t),
-                        }
-                    )
-        return connections
-
-    connections = await run_blocking(_run)
+    )
 
     result: dict = {
         "connections": columnar(connections, ["name", "type", "category"]),
@@ -175,11 +73,11 @@ async def list_connections(
     if (
         connection_type != "all"
         and not connections
-        and connection_type not in _KNOWN_CONNECTION_TYPES_SET
+        and connection_type not in KNOWN_CONNECTION_TYPES
     ):
         result["warning"] = (
             f"No connections found for type '{connection_type}', and it is not a known "
-            f"Dataiku connection type. Known types: {sorted(_KNOWN_CONNECTION_TYPES_SET)}"
+            f"Dataiku connection type. Known types: {sorted(KNOWN_CONNECTION_TYPES)}"
         )
 
     return compact_json(result)

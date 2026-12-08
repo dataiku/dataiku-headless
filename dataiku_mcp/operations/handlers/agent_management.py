@@ -22,11 +22,17 @@ from dataikuapi.agentmanagement.agent import AgentFilter
 from dataikuapi.utils import DataikuException
 from requests import RequestException
 from requests.exceptions import SSLError
-from ...auth import get_agent_management_client
+from ...auth import get_agent_management_client, require_dss_admin
 from ...executors import run_blocking
 from ..models import OperationArguments
+from ...utils.connections import (
+    ConnectionCategoryFilter,
+    ConnectionTypeFilter,
+    connection_types_to_query,
+    discover_connections,
+)
 from ...utils.redaction import redact_sensitive_data
-from ...utils.validation import require_path_segment
+from ...utils.validation import require_non_empty_string, require_path_segment
 
 NonEmpty = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 PositiveLimit = Annotated[int, Field(ge=1, le=10000)]
@@ -790,28 +796,52 @@ async def get_auth_info():
     )
 
 
-async def list_connections():
-    """List connection names without settings or credentials."""
-    return await _execute(lambda c: [{"name": x} for x in c.list_connections()])
+async def list_connections(
+    connection_type: ConnectionTypeFilter = "all",
+    connection_category: ConnectionCategoryFilter = "all",
+):
+    """Discover which connections exist before choosing where a new asset should live."""
+    connection_type = require_non_empty_string(connection_type, "connection_type")
+    types_to_query = connection_types_to_query(connection_type, connection_category)
+    return await _execute(
+        lambda client: discover_connections(
+            client.get_dssclient().list_connections_names, types_to_query
+        )
+    )
+
+
+async def _list_directory(admin_list, basic_list):
+    def run(client):
+        dss = client.get_dssclient()
+        try:
+            require_dss_admin(dss)
+        except PermissionError:
+            return basic_list(dss)
+        return admin_list(dss)
+
+    return await _execute(run)
 
 
 async def list_users():
     """List user identities without security settings."""
-    return await _execute(
-        lambda c: [
-            {"login": x.get("login"), "display_name": x.get("displayName")}
-            for x in c.list_users()
-        ]
+    users = await _list_directory(
+        lambda c: c.list_users(),
+        lambda c: [user.get_raw() for user in c.list_users_info()],
     )
+    return [
+        {"login": user.get("login"), "display_name": user.get("displayName")}
+        for user in users
+    ]
 
 
 async def list_groups():
-    """List group names and descriptions."""
-    return await _execute(
+    """List group names, including descriptions for administrators."""
+    return await _list_directory(
         lambda c: [
-            {"name": x.get("name"), "description": x.get("description")}
-            for x in c.list_groups()
-        ]
+            {"name": group.get("name"), "description": group.get("description")}
+            for group in c.list_groups()
+        ],
+        lambda c: [{"name": group.name} for group in c.list_groups_info()],
     )
 
 

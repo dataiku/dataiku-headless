@@ -23,9 +23,10 @@ For a broad pass followed by a narrow pass, first filter by `connection_category
 | --- | --- |
 | `object_storage` | `EC2` (S3), `GCS`, `Azure` (Blob), `HDFS` |
 | `local_server` | `Filesystem`, `FTP`, `SSH` |
-| `sql_dbs` | `Snowflake`, `BigQuery`, `Redshift`, `Synapse`, `Athena`, `Databricks`, `FabricWarehouse`, `PostgreSQL`, `MySQL`, `SQLServer`, `Oracle`, `Teradata`, `Vertica`, `Greenplum`, `Trino`, `JDBC`, `AlloyDB`, `SAPHANA`, `Netezza`, `Denodo` |
-| `nosql_search` | `MongoDB`, `ElasticSearch`, `Cassandra` |
-| `llm_providers` | `OpenAI`, `AzureOpenAI`, `AzureLLM`, `Bedrock`, `VertexAILLM`, `DatabricksLLM`, `SnowflakeCortex`, `MistralAI`, `Anthropic`, `Cohere`, `SageMaker-GenericLLM`, `CustomLLM`, `AzureAIFoundry`, `HuggingFaceLocal`, `NVIDIA-NIM`, `StabilityAI` |
-| `external_ml_model_providers` | `SageMaker`, `VertexAIModelDeployment`, `DatabricksModelDeployment`, `AzureML` |
+| `sql_dbs` | `Snowflake`, `BigQuery`, `Redshift`, `Synapse`, `Athena`, `Databricks`, `DatabricksLakebase`, `FabricWarehouse`, `PostgreSQL`, `MySQL`, `SQLServer`, `Oracle`, `Teradata`, `Vertica`, `Greenplum`, `Trino`, `JDBC`, `AlloyDB`, `SAPHANA`, `Netezza`, `Denodo`, `ClickHouse`, `H2`, `hiveserver2`, `impala`, `KDBPlus` |
+| `nosql_search` | `MongoDB`, `ElasticSearch`, `Cassandra`, `DynamoDB` |
 | `vector_stores` | `AzureAISearch`, `Pinecone`, `MilvusRemote` |
-| `other` | `RemoteMCP`, `iceberg`, `SharePointOnline`, `TreasureData` |
+| `llm_providers` | `OpenAI`, `AzureOpenAI`, `AzureLLM`, `Bedrock`, `VertexAILLM`, `SnowflakeCortex`, `MistralAI`, `Anthropic`, `Cohere`, `SageMaker-GenericLLM`, `CustomLLM`, `AzureAIFoundry`, `HuggingFaceLocal`, `NVIDIA-NIM`, `StabilityAI`, `DatabricksLLM`, `LLMRouting` |
+| `external_ml_model_providers` | `SageMaker`, `VertexAIModelDeployment`, `DatabricksModelDeployment`, `AzureML` |
+| `agent_providers` | `BedrockAgents`, `DatabricksAgents`, `MicrosoftFoundryAgents`, `MicrosoftCopilotStudio`, `N8N`, `RemoteDSSNode`, `Salesforce`, `SnowflakeAgents` |
+| `other` | `RemoteMCP`, `iceberg`, `SharePointOnline`, `TreasureData`, `Kafka`, `SQS`, `Twitter`, `ServiceNow`, `SystemOne`, `OpenAPI` |

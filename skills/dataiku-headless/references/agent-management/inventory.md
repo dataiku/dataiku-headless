@@ -57,9 +57,27 @@ already connected. Read the provider's prerequisites in the
 Check the selected agent's capabilities; support varies within a provider.
 
 For `create_platform`, establish the provider type, display name, existing
-connection and backing project. `list_connections` lists names; verify provider
-access separately. Use the UI for missing connection or project setup.
-OpenTelemetry Receivers accept pushed telemetry without a provider connection or scan.
+connection and backing project. Use the `platform_type` for `create_platform`
+and the matching `connection_type` to filter `list_connections`. Verify that
+the selected connection can access the provider. Use the UI for missing
+connection or project setup.
+
+| Provider | `platform_type` | `connection_type` |
+| --- | --- | --- |
+| AWS Bedrock | `Bedrock` | `BedrockAgents` |
+| Dataiku | `Dataiku` | `RemoteDSSNode` |
+| Databricks | `Databricks` | `DatabricksAgents` |
+| Google Agent Platform | `Vertex` | `VertexAIModelDeployment` |
+| Microsoft Copilot Studio | `MicrosoftCopilotStudio` | `MicrosoftCopilotStudio` |
+| Microsoft Foundry | `AzureFoundry` | `MicrosoftFoundryAgents` |
+| n8n | `N8N` | `N8N` |
+| OpenTelemetry Receiver | `OpenTelemetryReceiver` | Omit the connection |
+| Salesforce Agentforce | `Agentforce` | `Salesforce` |
+| Snowflake Agents | `Snowflake` | `SnowflakeAgents` |
+
+`list_connections` returns names, types and categories. Use
+`connection_category` on its own to explore a [connection family](../connections/connection-types.md).
+OpenTelemetry Receivers accept pushed telemetry without a provider scan.
 
 For existing settings, read `get_platform_settings`, retain `fetchedRevision`,
 then pass it as `expected_revision` to `update_platform_settings`. Its `changes`
@@ -90,8 +108,10 @@ To add `production` to inspected tags `["support"]`, use
 ```
 
 Read back the tags to verify the edit. For ownership or access changes, resolve
-the user/group and preserve unrelated rights: `permissions` replaces the full
-explicit list.
+the user or group with `list_users` or `list_groups`. User results contain logins
+and display names. Group results include names and, for administrators,
+descriptions. Preserve unrelated rights when replacing the full explicit
+`permissions` list.
 
 If a platform or agent settings update fails, re-read the settings and compare the
 requested fields and `fetchedRevision` with the inspected values. The error may

@@ -212,16 +212,19 @@ async def exchange_http_token(subject_token: str) -> str:
     return await run_blocking(_exchange)
 
 
+def require_dss_admin(client: dataikuapi.DSSClient | None = None) -> None:
+    """Check whether a DSS client has instance administrator access."""
+    try:
+        if client is None:
+            client = get_dss_client()
+        client.get_general_settings()
+    except DataikuException as err:
+        raise PermissionError(
+            "Dataiku administrator access could not be verified for this operation: "
+            f"{err}"
+        ) from None
+
+
 async def require_admin() -> None:
     """Raise a concise error unless the configured credentials are an admin."""
-
-    def _run():
-        try:
-            get_dss_client().get_general_settings()
-        except DataikuException as err:
-            raise PermissionError(
-                "Dataiku administrator access could not be verified for this operation: "
-                f"{err}"
-            ) from None
-
-    await run_blocking(_run)
+    await run_blocking(require_dss_admin)
