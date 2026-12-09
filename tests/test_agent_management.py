@@ -63,7 +63,8 @@ def boundary(monkeypatch, admin_access):
         elif path.endswith("/connections/get-names"):
             connection_type = parse_qs(urlsplit(prepared.url).query)["type"][0]
             payload = {
-                "Databricks": ["monitoring"],
+                "Databricks": ["monitoring", "monitoring"],
+                "CustomPresent": ["custom-connection"],
                 "DatabricksVolume": ["monitoring", "workspace-volume"],
                 "DatabricksModelDeployment": ["agent-workspace"],
                 "SnowflakeAgents": ["snowflake-agents"],
@@ -163,7 +164,8 @@ def test_public_sdk_boundary(boundary, operation):
 
 @pytest.mark.parametrize("admin_access", [False])
 def test_list_connections_labels_unfiltered_results(boundary):
-    assert asyncio.run(am.list_connections()) == [
+    records = asyncio.run(am.list_connections())["connections"]
+    assert [dict(zip(records["columns"], row)) for row in records["rows"]] == [
         {"name": "monitoring", "type": "Databricks", "category": "sql_dbs"},
         {
             "name": "agent-workspace",
@@ -202,9 +204,12 @@ def test_list_connections_filters_and_labels_types(
     operation = get_operation("agent-management.list_connections")
     arguments = operation.validate({"connection_type": connection_type})
 
-    assert asyncio.run(operation.handler(**arguments)) == [
-        {"name": name, "type": connection_type, "category": category} for name in names
-    ]
+    assert asyncio.run(operation.handler(**arguments)) == {
+        "connections": {
+            "columns": ["name", "type", "category"],
+            "rows": [[name, connection_type, category] for name in names],
+        }
+    }
     assert [req.path_url for req in boundary] == [
         f"/dip/publicapi/connections/get-names?type={connection_type}"
     ]
@@ -229,14 +234,7 @@ def test_list_connections_matches_design_category_discovery(boundary):
             )
         )
     )["connections"]
-    assert result == [
-        {
-            "name": "snowflake-agents",
-            "type": "SnowflakeAgents",
-            "category": category,
-        }
-    ]
-    assert result == [dict(zip(design["columns"], row)) for row in design["rows"]]
+    assert result["connections"] == design
     assert agent_management_requests == [req.path_url for req in boundary]
 
 
@@ -545,3 +543,100 @@ def test_directory_network_failures_do_not_fall_back(
             asyncio.run(call())
         assert caught.value is error
     assert not boundary
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"connection_type": "Databricks"},
+        {"connection_type": "  Databricks  "},
+        {"connection_category": "agent_providers"},
+        {"connection_type": "Bedrock"},
+        {"connection_type": "MissingCustomType"},
+        {"connection_type": "CustomPresent"},
+        {"connection_type": ""},
+        {"connection_type": "Databricks", "connection_category": "sql_dbs"},
+    ],
+)
+@pytest.mark.parametrize("admin_access", [False])
+def test_connection_listing_full_interface_parity(boundary, options):
+    from dataiku_mcp.tools.operations import run_read_operation
+    from tests.utils.fakes import FakeContext
+
+    async def invoke(call):
+        try:
+            return json.loads(await call())
+        except ValueError as exc:
+            return type(exc), str(exc)
+
+    envelope = asyncio.run(
+        invoke(lambda: run_read_operation("agent-management.list_connections", options))
+    )
+    operation_requests = [req.path_url for req in boundary]
+    boundary.clear()
+    actual = asyncio.run(
+        invoke(lambda: connections.list_connections(FakeContext(), **options))
+    )
+    expected = envelope["result"] if isinstance(envelope, dict) else envelope
+    assert actual == expected
+    assert operation_requests == [req.path_url for req in boundary]
+    assert all(
+        urlsplit(req.url).path.endswith("/connections/get-names") for req in boundary
+    )
+    assert all(
+        req.url.startswith(request.get_pinned_instance().url) for req in boundary
+    )
+    if options.get("connection_type") == "MissingCustomType":
+        assert "not a known Dataiku connection type" in actual["warning"]
+    elif isinstance(actual, dict):
+        assert "warning" not in actual
+    if options.get("connection_type") == "CustomPresent":
+        assert actual["connections"]["rows"] == [
+            ["custom-connection", "CustomPresent", None]
+        ]
+    if not options:
+        rows = actual["connections"]["rows"]
+        assert sum(row[0] == "monitoring" for row in rows) == 1
+
+
+def test_connection_listing_argument_schemas_match():
+    import inspect
+    from typing import get_type_hints
+    from pydantic import TypeAdapter
+
+    handler = get_operation("agent-management.list_connections").handler
+    tool = connections.list_connections
+    tool_hints = get_type_hints(tool, include_extras=True)
+    handler_hints = get_type_hints(handler, include_extras=True)
+    for name, parameter in inspect.signature(handler).parameters.items():
+        assert parameter.default == inspect.signature(tool).parameters[name].default
+        assert (
+            TypeAdapter(handler_hints[name]).json_schema()
+            == TypeAdapter(tool_hints[name]).json_schema()
+        )
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        requests.exceptions.SSLError("certificate failed"),
+        requests.exceptions.ReadTimeout("timeout"),
+        requests.exceptions.ConnectionError("connection failed"),
+    ],
+)
+def test_connection_listing_errors_match(boundary, monkeypatch, error):
+    from dataiku_mcp.tools.operations import run_read_operation
+    from tests.utils.fakes import FakeContext
+
+    def fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(requests.Session, "send", fail)
+    for call in [
+        lambda: run_read_operation("agent-management.list_connections", {}),
+        lambda: connections.list_connections(FakeContext()),
+    ]:
+        with pytest.raises(type(error)) as caught:
+            asyncio.run(call())
+        assert caught.value is error

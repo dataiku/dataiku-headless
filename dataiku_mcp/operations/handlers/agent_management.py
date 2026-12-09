@@ -25,17 +25,16 @@ from requests.exceptions import SSLError
 from ...auth import get_agent_management_client
 from ...executors import run_blocking
 from ...utils import directory
+from ...utils import connections as connection_utils
 from ...utils.directory import Offset
 from ...utils.identity_sources import IdentitySourceType
 from ..models import OperationArguments
 from ...utils.connections import (
     ConnectionCategoryFilter,
     ConnectionTypeFilter,
-    connection_types_to_query,
-    discover_connections,
 )
 from ...utils.redaction import redact_sensitive_data
-from ...utils.validation import require_non_empty_string, require_path_segment
+from ...utils.validation import require_path_segment
 
 NonEmpty = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 PositiveLimit = Annotated[int, Field(ge=1, le=10000)]
@@ -802,15 +801,9 @@ async def get_auth_info():
 async def list_connections(
     connection_type: ConnectionTypeFilter = "all",
     connection_category: ConnectionCategoryFilter = "all",
-):
+) -> dict:
     """Discover which connections exist before choosing where a new asset should live."""
-    connection_type = require_non_empty_string(connection_type, "connection_type")
-    types_to_query = connection_types_to_query(connection_type, connection_category)
-    return await _execute(
-        lambda client: discover_connections(
-            client.get_dssclient().list_connections_names, types_to_query
-        )
-    )
+    return await connection_utils.list_connections(connection_type, connection_category)
 
 
 async def list_users(

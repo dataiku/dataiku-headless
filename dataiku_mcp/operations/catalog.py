@@ -919,6 +919,12 @@ _GOVERN_OPERATIONS = [
 
 def _agent_management(name, example, *, write=False, destructive=False):
     handler = getattr(agent_management, name)
+    if name in {"list_users", "list_groups"}:
+        response_contract = "Paginated columnar directory records with total, matched and returned counts and next_offset. Fields and admin-only options depend on caller permissions."
+    elif name == "list_connections":
+        response_contract = "Connections as columnar name, type and category records; optional warning for an unknown type without matches."
+    else:
+        response_contract = "Redacted SDK records. Retain task scope and revision for recovery; never retry uncertain writes automatically."
     return Operation(
         operation_id="agent-management." + name,
         domain="agent-management",
@@ -928,11 +934,7 @@ def _agent_management(name, example, *, write=False, destructive=False):
         arguments=arguments_for(handler),
         handler=handler,
         requirements="Requires SDK 15.3+ and compatible Agent Management permissions; supports stdio and delegated HTTP.",
-        response_contract=(
-            "Paginated columnar directory records with total, matched and returned counts and next_offset. Fields and admin-only options depend on caller permissions."
-            if name in {"list_users", "list_groups"}
-            else "Redacted SDK records. Retain task scope and revision for recovery; never retry uncertain writes automatically."
-        ),
+        response_contract=response_contract,
         example=example,
         destructive=destructive,
     )

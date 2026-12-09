@@ -22,13 +22,11 @@ from pydantic import Field
 from ..instance_policy import ADMIN_POLICY
 from ..server import mcp
 from ..executors import run_blocking
-from dataiku_mcp.utils.serialization import columnar, compact_json, omit_empty
+from dataiku_mcp.utils.serialization import compact_json, omit_empty
+from ..utils import connections as connection_utils
 from ..utils.connections import (
-    KNOWN_CONNECTION_TYPES,
     ConnectionCategoryFilter,
     ConnectionTypeFilter,
-    connection_types_to_query,
-    discover_connections,
 )
 from ..auth import get_dss_client
 from dataiku_mcp.utils.validation import (
@@ -53,34 +51,13 @@ async def list_connections(
     connection_category: ConnectionCategoryFilter = "all",
 ) -> str:
     """Discover which connections exist before choosing where a new asset should live."""
-    connection_type = _require_non_empty_string(connection_type, "connection_type")
-    types_to_query = connection_types_to_query(connection_type, connection_category)
-
     await ctx.info(
         "Listing Dataiku connections "
         f"(type={connection_type}, category={connection_category})..."
     )
-
-    connections = await run_blocking(
-        lambda: discover_connections(
-            get_dss_client().list_connections_names, types_to_query
-        )
+    return compact_json(
+        await connection_utils.list_connections(connection_type, connection_category)
     )
-
-    result: dict = {
-        "connections": columnar(connections, ["name", "type", "category"]),
-    }
-    if (
-        connection_type != "all"
-        and not connections
-        and connection_type not in KNOWN_CONNECTION_TYPES
-    ):
-        result["warning"] = (
-            f"No connections found for type '{connection_type}', and it is not a known "
-            f"Dataiku connection type. Known types: {sorted(KNOWN_CONNECTION_TYPES)}"
-        )
-
-    return compact_json(result)
 
 
 @mcp.tool(

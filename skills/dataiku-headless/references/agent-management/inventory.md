@@ -75,7 +75,9 @@ connection or project setup.
 | Salesforce Agentforce | `Agentforce` | `Salesforce` |
 | Snowflake Agents | `Snowflake` | `SnowflakeAgents` |
 
-`list_connections` returns names, types and categories. Use
+`list_connections` returns a `connections` object with columnar names, types and
+categories. An unknown type with no matches also returns a `warning`. Unfiltered
+discovery covers the known connection types; query other types explicitly. Use
 `connection_category` on its own to explore a [connection family](../connections/connection-types.md).
 OpenTelemetry Receivers accept pushed telemetry without a provider scan.
 

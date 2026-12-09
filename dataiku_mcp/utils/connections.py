@@ -14,9 +14,14 @@
 
 """Connection discovery and filter definitions shared across instance types."""
 
-from typing import Annotated, Callable, Literal
+from typing import Annotated, Literal
 
 from pydantic import Field
+
+from ..auth import get_dss_client
+from ..executors import run_blocking
+from .serialization import columnar
+from .validation import require_non_empty_string
 
 
 _CONNECTION_TYPES_BY_CATEGORY = {
@@ -136,28 +141,43 @@ _CONNECTION_CATEGORIES_BY_TYPE = {
 }
 
 
-def connection_types_to_query(
-    connection_type: str, connection_category: ConnectionCategory
-) -> list[str]:
+async def list_connections(
+    connection_type: ConnectionTypeFilter = "all",
+    connection_category: ConnectionCategoryFilter = "all",
+) -> dict:
+    """Discover connection names, types and categories without admin settings."""
+    connection_type = require_non_empty_string(connection_type, "connection_type")
     if connection_type != "all" and connection_category != "all":
         raise ValueError(
             "Provide only one of 'connection_type' or 'connection_category', not both"
         )
     if connection_type != "all":
-        return [connection_type]
-    if connection_category != "all":
-        return _CONNECTION_TYPES_BY_CATEGORY[connection_category]
-    return KNOWN_CONNECTION_TYPES
+        types_to_query = [connection_type]
+    elif connection_category != "all":
+        types_to_query = _CONNECTION_TYPES_BY_CATEGORY[connection_category]
+    else:
+        types_to_query = KNOWN_CONNECTION_TYPES
 
+    def run():
+        client = get_dss_client()
+        connections = {}
+        for kind in types_to_query:
+            category = _CONNECTION_CATEGORIES_BY_TYPE.get(kind)
+            for name in client.list_connections_names(kind):
+                connections.setdefault(
+                    name, {"name": name, "type": kind, "category": category}
+                )
+        return list(connections.values())
 
-def discover_connections(
-    list_names: Callable[[str], list[str]], connection_types: list[str]
-) -> list[dict[str, str | None]]:
-    connections = {}
-    for connection_type in connection_types:
-        category = _CONNECTION_CATEGORIES_BY_TYPE.get(connection_type)
-        for name in list_names(connection_type):
-            connections.setdefault(
-                name, {"name": name, "type": connection_type, "category": category}
-            )
-    return list(connections.values())
+    connections = await run_blocking(run)
+    result = {"connections": columnar(connections, ["name", "type", "category"])}
+    if (
+        connection_type != "all"
+        and not connections
+        and connection_type not in KNOWN_CONNECTION_TYPES
+    ):
+        result["warning"] = (
+            f"No connections found for type '{connection_type}', and it is not a known "
+            f"Dataiku connection type. Known types: {sorted(KNOWN_CONNECTION_TYPES)}"
+        )
+    return result
