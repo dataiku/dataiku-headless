@@ -95,6 +95,9 @@ export DKU_API_KEY="your-api-key"
 - Every registered tool declares `meta.allowed_instance_types` using the shared presets in `dataiku_mcp/instance_policy.py`. Middleware enforces this declaration against the request-pinned instance before DSS token exchange or dispatch; missing or malformed declarations fail closed. Keep the complete catalog visible and extend the exact policy contract in `tests/test_instance_policy.py` when adding or changing a tool.
 
 - Give each tool a short human title and a one-line description of what it is for and when to reach for it.
+- State verified minimum Dataiku server versions for capabilities introduced after Dataiku 14.7. Do not add version notices merely because Headless newly exposes functionality already available in Dataiku 14.7. SDK dependency versions and Dataiku server requirements are distinct.
+- Put a whole-tool version requirement in its docstring; put a newer optional argument's requirement in its argument description without implying that the existing tool requires the newer server. Repeat compatibility information in skill references only when it changes the recommended workflow.
+- Do not infer version incompatibility from a generic API exception; check the instance version and the feature's requirements.
 - The tool catalog is re-sent to the model on every turn of every session, used or not. Keep workflow detail and safety rules in the relevant `skills/**/references/` guide, which loads on demand, and describe only parameters whose correct use a name and type cannot convey.
 - Set `readOnlyHint`, `destructiveHint`, and `openWorldHint` explicitly, classified from the handler's actual code paths rather than its name. Omit `idempotentHint` where it cannot apply. A tool whose effect depends on a runtime argument is catalogued at its maximum possible effect.
 - `destructiveHint` is true when the handler can remove or overwrite state the call does not itself carry: a delete, a file or dataset overwrite, a wholesale list or collection replacement, a null-clears-field patch, or an execution that rewrites its outputs. It is false when the operation only adds state or fails on conflict.
@@ -126,6 +129,12 @@ export DKU_API_KEY="your-api-key"
 - Avoid committing sensitive snapshot files if they contain internal identifiers.
 
 ## Validation
+
+When upgrading the SDK or extending existing tools, verify that existing calls
+remain compatible with older supported Dataiku servers, including calls that omit new
+optional arguments and default request fields newly emitted by the SDK. Add
+focused SDK/transport tests where relevant. Document validation limits when live
+legacy servers are unavailable.
 
 Run a syntax check before committing Python changes:
 

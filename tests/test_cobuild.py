@@ -71,6 +71,7 @@ class Conversation:
         self.pending_question = False
         self.send_calls = []
         self.folder_grants = []
+        self.message_options = []
         self.answer_calls = []
         self.question_answer_calls = []
         self.next_send = Response()
@@ -80,14 +81,26 @@ class Conversation:
         self.release = None
         self.error = None
 
+    def list_skills(self):
+        return [
+            {
+                "name": "PROJECT.fixture",
+                "displayName": "Fixture",
+                "displayDescription": "Test skill",
+            }
+        ]
+
     def send_message(
         self,
         message,
         *,
         allow_edit_project=False,
         allow_edit_managed_folder_contents=None,
+        skills=None,
+        intelligence_level=None,
     ):
         self.folder_grants.append(allow_edit_managed_folder_contents)
+        self.message_options.append((skills, intelligence_level))
         self.send_calls.append((message, allow_edit_project))
         self.started.set()
         if self.release:
@@ -234,6 +247,25 @@ def test_folder_edit_permissions_are_scoped_to_the_requested_turn(environment):
     run(scenario())
     assert client.conversation.folder_grants == [["folder-1"], []]
     assert client.conversation.send_calls == [("do work", False), ("do work", True)]
+
+
+def test_selecting_a_discovered_skill_applies_only_to_that_message(environment):
+    client, _ = environment
+
+    async def scenario():
+        started = await start()
+        result = json.loads(
+            await cobuild.list_cobuild_skills(started["conversation_id"], "PROJECT")
+        )
+        skill = result["skills"][0]["name"]
+        await send(skills=[skill], intelligence_level="HIGH")
+        await send()
+
+    run(scenario())
+    assert client.conversation.message_options == [
+        (["PROJECT.fixture"], "HIGH"),
+        ([], None),
+    ]
 
 
 def test_confirmation_uses_the_exact_current_turn(environment):
