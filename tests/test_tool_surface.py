@@ -104,7 +104,7 @@ EXPECTED_TOOLS_BY_MODULE = {
         }
     ),
     "general_settings": frozenset(
-        {"list_container_exec_configs", "list_spark_configs"}
+        {"list_container_exec_configs", "list_global_tags", "list_spark_configs"}
     ),
     "groups": frozenset(
         {"create_group", "delete_group", "list_groups", "update_group"}
