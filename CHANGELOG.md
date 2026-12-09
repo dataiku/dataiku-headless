@@ -2,19 +2,15 @@
 
 ### Feat
 
-- **agent-management**: add core SDK operations and task guides (#239)
-- **cobuild**: expose skill selection and intelligence level (#244)
-- **tags**: add global tag inspection (#237)
-- **govern**: add public SDK operations (#174)
-- **cobuild**: allow scoped managed-folder file edits
+- **agent-management**: discover agents across connected platforms, track agent metrics, and set risk ratings (#239)
+- **govern**: manage governance documentation, workflows, risk, and sign-offs for Dataiku projects, models, and agents (#174)
+- **cobuild**: select Dataiku Agent Skills for Cobuild messages and choose the intelligence level (#244)
+- **tags**: inspect global tags (#237)
+- **cobuild**: allow scoped managed-folder file edits (#243)
 
 ### Fix
 
-- **plugin**: address Anthropic marketplace feedback (#246)
-- **setup**: preserve package-manager upgrade methods
-- **setup**: simplify platform guidance and installation permissions
-- **setup**: let agents install uv with explicit approval
-- **setup**: link to uv install docs and remove legacy launcher
+- **setup**: simplify uv and package installation
 
 ## v0.10.0 (2026-11-24)
 
