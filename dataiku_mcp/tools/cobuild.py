@@ -330,7 +330,7 @@ async def start_cobuild_conversation(
 async def list_cobuild_skills(conversation_id: str, project_key: ProjectKey) -> str:
     """Discover the skills a Cobuild conversation can use in its project.
 
-    Requires DSS 15.3+; discovery may fail on older instances.
+    Requires Dataiku 15.3+; discovery may fail on older instances.
     """
     conversation_id = _require_non_empty_string(conversation_id, "conversation_id")
     project_key = _require_non_empty_string(project_key, "project_key")
