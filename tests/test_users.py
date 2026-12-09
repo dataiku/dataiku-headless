@@ -19,6 +19,7 @@ import json
 
 import pytest
 
+from dataiku_mcp.utils import directory
 from dataiku_mcp.tools import users
 
 from tests.utils.fakes import FakeContext
@@ -266,3 +267,10 @@ def test_list_users_includes_activity_by_login_on_filtered_page(monkeypatch):
     assert rows[1]["last_successful_login"] is None
     assert rows[1]["last_failed_login"] is None
     assert rows[1]["last_session_activity"] is None
+
+
+@pytest.fixture(autouse=True)
+def shared_directory_dependencies(monkeypatch):
+    # Mutation and listing tests exercise the same configured SDK fake.
+    monkeypatch.setattr(directory, "get_dss_client", lambda: users.get_dss_client())
+    monkeypatch.setattr(directory, "require_admin", lambda: users.require_admin())

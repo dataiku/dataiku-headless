@@ -23,13 +23,19 @@ from ..instance_policy import ADMIN_POLICY
 from ..server import mcp
 from ..auth import get_dss_client, require_admin
 from ..executors import run_blocking
-from .utils.identity_sources import IdentitySourceType
-from dataiku_mcp.utils.serialization import columnar, compact_json
+from ..utils.identity_sources import IdentitySourceType
+from ..utils import directory
+from ..utils.directory import (
+    _GROUP_FIELDS,
+    _DETAIL_FIELDS,
+    _MAPPING_FIELDS,
+    _PERMISSION_FIELDS,
+    _sanitize_group,
+)
+from dataiku_mcp.utils.serialization import compact_json
 from dataiku_mcp.utils.validation import (
     require_non_empty_string as _require_non_empty_string,
     require_non_empty_strings as _require_non_empty_strings,
-    require_non_negative_int as _require_non_negative_int,
-    require_positive_int as _require_positive_int,
 )
 
 LdapGroupNames = Annotated[
@@ -48,62 +54,11 @@ CustomGroupNames = Annotated[
     Field(description="External groups mapped in; CUSTOM source only."),
 ]
 
-_BASIC_GROUP_FIELDS = {
-    "name": "name",
-}
-_GROUP_FIELDS = {
-    **_BASIC_GROUP_FIELDS,
-    "description": "description",
-    "source_type": "sourceType",
-    "is_admin": "admin",
-}
-_MAPPING_FIELDS = {
-    "ldap_group_names": "ldapGroupNames",
-    "azure_ad_group_names": "azureADGroupNames",
-    "sso_group_names": "ssoGroupNames",
-    "custom_group_names": "customGroupNames",
-}
-_PERMISSION_FIELDS = {
-    "may_manage_udm": "mayManageUDM",
-    "may_create_projects": "mayCreateProjects",
-    "may_create_projects_from_macros": "mayCreateProjectsFromMacros",
-    "may_create_projects_from_templates": "mayCreateProjectsFromTemplates",
-    "may_create_projects_from_dataiku_apps": "mayCreateProjectsFromDataikuApps",
-    "may_write_unsafe_code": "mayWriteUnsafeCode",
-    "may_write_safe_code": "mayWriteSafeCode",
-    "may_create_authenticated_connections": "mayCreateAuthenticatedConnections",
-    "may_create_code_envs": "mayCreateCodeEnvs",
-    "may_create_clusters": "mayCreateClusters",
-    "may_create_code_studio_templates": "mayCreateCodeStudioTemplates",
-    "may_develop_plugins": "mayDevelopPlugins",
-    "may_edit_lib_folders": "mayEditLibFolders",
-    "may_manage_code_envs": "mayManageCodeEnvs",
-    "may_manage_clusters": "mayManageClusters",
-    "may_manage_code_studio_templates": "mayManageCodeStudioTemplates",
-    "may_view_indexed_hive_connections": "mayViewIndexedHiveConnections",
-    "may_create_published_api_services": "mayCreatePublishedAPIServices",
-    "may_create_published_projects": "mayCreatePublishedProjects",
-    "may_write_in_root_project_folder": "mayWriteInRootProjectFolder",
-    "may_create_active_web_content": "mayCreateActiveWebContent",
-    "may_create_workspaces": "mayCreateWorkspaces",
-    "may_share_to_workspaces": "mayShareToWorkspaces",
-    "may_create_data_collections": "mayCreateDataCollections",
-    "may_publish_to_data_collections": "mayPublishToDataCollections",
-    "may_manage_feature_store": "mayManageFeatureStore",
-    "may_manage_enterprise_asset_library": "mayManageEnterpriseAssetLibrary",
-    "may_create_enterprise_asset_collections": "mayCreateEnterpriseAssetCollections",
-}
-_DETAIL_FIELDS = {**_GROUP_FIELDS, **_MAPPING_FIELDS, **_PERMISSION_FIELDS}
-
 
 def _validate_group_names(names: list[str] | None, field_name: str) -> list[str] | None:
     if names is None:
         return None
     return _require_non_empty_strings(names, field_name)
-
-
-def _sanitize_group(raw_group: dict, fields: dict[str, str]) -> dict:
-    return {field: raw_group.get(raw_field) for field, raw_field in fields.items()}
 
 
 def _apply_changes(definition: dict, changes: dict) -> None:
@@ -146,63 +101,16 @@ async def list_groups(
     limit: Annotated[int, Field(description="Capped at 10.")] = 5,
 ) -> str:
     """Find group names to assign; admins also see permissions and mappings."""
-    search = search.strip()
-    offset = _require_non_negative_int(offset, "offset")
-    limit = min(_require_positive_int(limit, "limit"), 10)
-
-    try:
-        await require_admin()
-    except PermissionError:
-        if (source_type is not None) or (is_admin is not None) or include_permissions:
-            raise PermissionError(
-                "The `source_type`, `is_admin` and `include_permissions` options require "
-                "global administrator."
-            )
-        fields = _BASIC_GROUP_FIELDS
-        raw_groups = await run_blocking(
-            lambda: [group.get_raw() for group in get_dss_client().list_groups_info()]
-        )
-    else:
-        fields = _DETAIL_FIELDS if include_permissions else _GROUP_FIELDS
-        raw_groups = await run_blocking(lambda: get_dss_client().list_groups())
-
     await ctx.info("Listing Dataiku groups...")
-    total_groups = len(raw_groups)
-    groups = [_sanitize_group(group, fields) for group in raw_groups]
-
-    if search:
-        query = search.casefold()
-        groups = [
-            group
-            for group in groups
-            if query in str(group.get("name") or "").casefold()
-        ]
-    if source_type is not None:
-        groups = [group for group in groups if group.get("source_type") == source_type]
-    if is_admin is not None:
-        groups = [group for group in groups if group.get("is_admin") == is_admin]
-
-    groups.sort(
-        key=lambda group: (
-            str(group["name"]).casefold(),
-            str(group["name"]),
-        )
-    )
-    matched_groups = len(groups)
-    page = groups[offset : offset + limit]
-    returned_groups = len(page)
-    next_offset = (
-        offset + returned_groups if offset + returned_groups < matched_groups else None
-    )
-
     return compact_json(
-        {
-            "total_groups": total_groups,
-            "matched_groups": matched_groups,
-            "returned_groups": returned_groups,
-            "next_offset": next_offset,
-            "groups": columnar(page, list(fields)),
-        }
+        await directory.list_groups(
+            search=search,
+            source_type=source_type,
+            is_admin=is_admin,
+            include_permissions=include_permissions,
+            offset=offset,
+            limit=limit,
+        )
     )
 
 

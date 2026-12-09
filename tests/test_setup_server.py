@@ -19,7 +19,10 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from types import SimpleNamespace
+
 import pytest
+from requests import Response, Session
 from requests.exceptions import SSLError
 
 from dataiku_mcp import setup_server
@@ -160,7 +163,9 @@ def record(session, name):
     return next(c for c in state["connections"] if c["name"] == name)
 
 
-@pytest.mark.parametrize("instance_type", ["design", "automation", "deployer"])
+@pytest.mark.parametrize(
+    "instance_type", ["design", "automation", "deployer", "govern"]
+)
 def test_manager_requires_successful_test_and_rejects_changed_credentials(
     manager, instance_type
 ):
@@ -463,13 +468,18 @@ def test_get_is_no_store_and_uses_nonce_csp(manager):
 
 
 @pytest.mark.parametrize(
-    "error",
+    "error, expected",
     [
-        RuntimeError("Connection refused"),
-        SSLError("[SSL: CERTIFICATE_VERIFY_FAILED] certificate has expired"),
+        (RuntimeError("Connection refused"), "Connection refused"),
+        (
+            SSLError("[SSL: CERTIFICATE_VERIFY_FAILED] certificate has expired"),
+            "TLS connection failed. Check HTTPS configuration and certificate trust.",
+        ),
     ],
 )
-def test_connection_errors_are_returned_to_the_form(manager, monkeypatch, error):
+def test_connection_errors_are_returned_to_the_form(
+    manager, monkeypatch, error, expected
+):
     class BrokenClient:
         def __init__(self, *args, **kwargs):
             raise error
@@ -480,7 +490,7 @@ def test_connection_errors_are_returned_to_the_form(manager, monkeypatch, error)
     assert status == 400
     assert result == {
         "error": "Could not connect. Check the URL, API key, and certificate settings.",
-        "details": str(error),
+        "details": expected,
     }
     assert manager.validated_connection is None
 
@@ -517,7 +527,9 @@ def test_expiry_during_authentication_cannot_authorize_a_save(manager, monkeypat
 
 
 @pytest.mark.parametrize("credential", ["api_key", "api_ticket"])
-@pytest.mark.parametrize("instance_type", ["design", "automation", "deployer"])
+@pytest.mark.parametrize(
+    "instance_type", ["design", "automation", "deployer", "govern"]
+)
 def test_connection_probe_uses_correct_sdk_credential_and_bounded_request(
     monkeypatch, credential, instance_type
 ):
@@ -535,10 +547,18 @@ def test_connection_probe_uses_correct_sdk_credential_and_bounded_request(
                 close=lambda: closed.append(True),
             )
 
+        def get_instance_info(self):
+            self._session.request("GET", "/instance-info")
+            return SimpleNamespace(raw={"nodeType": "GOVERN"})
+
         def get_auth_info(self):
             self._session.request("GET", "/auth/info")
 
-    monkeypatch.setattr(setup_server.dataikuapi, "DSSClient", Client)
+    monkeypatch.setattr(
+        setup_server.dataikuapi,
+        "GovernClient" if instance_type == "govern" else "DSSClient",
+        Client,
+    )
     setup_server._test_connection(
         {
             "url": "https://example.com",
@@ -553,34 +573,33 @@ def test_connection_probe_uses_correct_sdk_credential_and_bounded_request(
         observed["api_key" if credential == "api_key" else "internal_ticket"]
         == "credential"
     )
-    assert calls == [{"timeout": 15}]
+    assert calls == [{"timeout": 15}] * (2 if instance_type == "govern" else 1)
     assert closed == [True]
 
 
-@pytest.mark.parametrize("instance_type", ["agent-management", "govern"])
-@pytest.mark.parametrize("attempt_test", [False, True])
-def test_unsupported_profile_can_be_saved_without_test(
-    manager, monkeypatch, instance_type, attempt_test
-):
-    def unexpected_probe(*args, **kwargs):
-        pytest.fail("Unsupported profiles must not contact DSS")
+def test_agent_management_requires_product_connection_test(manager, monkeypatch):
+    calls = []
+
+    def request(self, method, url, *, timeout=None, **kwargs):
+        calls.append((method, url, timeout))
+        response = Response()
+        response.status_code = 200
+        response._content = b"[]" if url.endswith("/platforms") else b"{}"
+        return response
 
     monkeypatch.setattr(setup_server, "_test_connection", _test_connection)
-    monkeypatch.setattr(setup_server.dataikuapi, "DSSClient", unexpected_probe)
-    form = candidate(instance_type=instance_type)
-    if attempt_test:
-        status, result = post(manager, action="test", **form)
-        assert status == 400
-        assert "unavailable" in result["error"]
-        assert manager.validated_connection is None
-    status, result = post(manager, action="save", **form)
+    monkeypatch.setattr(Session, "request", request)
+    form = candidate(instance_type="agent-management")
+    assert post(manager, action="save", **form)[0] == 400
+    status, tested = post(manager, action="test", **form)
     assert status == 200
-    assert result["state"]["connections"][0]["instance_type"] == instance_type
-    assert result["state"]["supported_instance_types"] == [
-        "automation",
-        "deployer",
-        "design",
+    assert calls == [
+        ("GET", f"{form['url']}/dip/publicapi/agent-management/platforms", 15)
     ]
+    assert (
+        post(manager, action="save", validation_id=tested["validation_id"], **form)[0]
+        == 200
+    )
 
 
 @pytest.mark.parametrize(
@@ -604,3 +623,50 @@ def test_manager_invalidates_test_when_target_changes(manager, change):
         == 400
     )
     assert not stdio.get_settings_path().exists()
+
+
+@pytest.mark.parametrize(
+    "instance_type", ["design", "automation", "deployer", "govern", "agent-management"]
+)
+@pytest.mark.parametrize("failure_stage", ["construction", "request"])
+def test_tls_setup_errors_are_consistent_and_sanitized(
+    monkeypatch, instance_type, failure_stage
+):
+    secret = "do-not-expose-this-key"
+    closed = []
+
+    def fail(*args, **kwargs):
+        raise SSLError("handshake failed: " + secret)
+
+    client = SimpleNamespace(
+        _session=SimpleNamespace(
+            request=lambda *a, **k: None, close=lambda: closed.append(True)
+        ),
+        get_auth_info=fail,
+        list_platforms=fail,
+    )
+    factory = {
+        "govern": "GovernClient",
+        "agent-management": "AgentManagementClient",
+    }.get(instance_type, "DSSClient")
+    monkeypatch.setattr(
+        setup_server.dataikuapi,
+        factory,
+        fail if failure_stage == "construction" else lambda *a, **k: client,
+    )
+    with pytest.raises(ValueError) as error:
+        _test_connection(
+            {
+                "instance_type": instance_type,
+                "url": "https://example.com",
+                "api_key": secret,
+                "api_ticket": None,
+                "no_check_certificate": False,
+            }
+        )
+    assert (
+        str(error.value)
+        == "TLS connection failed. Check HTTPS configuration and certificate trust."
+    )
+    assert secret not in str(error.value)
+    assert closed == ([] if failure_stage == "construction" else [True])

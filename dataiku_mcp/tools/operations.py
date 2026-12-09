@@ -35,7 +35,7 @@ from dataiku_mcp.utils.serialization import compact_json
 )
 async def search_operations(
     query: str = "",
-    domain: Literal["deployer"] | None = None,
+    domain: Literal["deployer", "govern", "agent-management"] | None = None,
     effect: Literal["read", "write"] | None = None,
 ) -> str:
     """Return all matching operation summaries for the selected instance."""
@@ -147,5 +147,5 @@ async def run_read_operation(
 async def run_write_operation(
     operation_id: str, arguments: dict, expected_instance: str | None = None
 ) -> str:
-    """Run a catalogued mutation after reviewing its schema, scope and execution effects."""
+    """Run a catalogued write after reviewing its schema, scope and execution effects. Some writes can change Dataiku deployments, including in production. Ask the user to confirm before changing a production deployment."""
     return await _dispatch(operation_id, arguments, "write", expected_instance)

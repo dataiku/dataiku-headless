@@ -66,7 +66,7 @@ def _allowed(tool_name):
     if tool_name in INSTANCE_TOOLS:
         return set(get_args(InstanceType))
     if tool_name in EXPECTED_TOOLS_BY_MODULE["operations"]:
-        return {"deployer"}
+        return {"deployer", "govern", "agent-management"}
     if tool_name in PROJECT_EDIT_TOOLS:
         return {"design"}
     return {"design", "automation"}
@@ -189,24 +189,31 @@ def test_mcp_allowed_read_and_recovery_after_denial(monkeypatch, instance_type):
     assert calls == [instance_type]
 
 
-@pytest.mark.parametrize("instance_type", ["govern", "agent-management"])
-def test_mcp_unsupported_status_needs_no_client(monkeypatch, instance_type):
+def test_agent_management_status_reads_instance_info_only(monkeypatch):
     from dataiku_mcp.tools import instances
 
-    monkeypatch.setattr(stdio, "_current_instance", _instance(instance_type))
     monkeypatch.setattr(
-        instances, "get_dss_client", lambda: pytest.fail("No SDK call is allowed")
+        request, "get_pinned_instance", lambda: _instance("agent-management")
     )
 
-    async def dispatch():
-        async with Client(mcp) as client:
-            result = await client.call_tool("get_current_instance", {})
-            data = json.loads(result.content[0].text)
-            assert data["connection_status"] == "unsupported"
-            assert "dataiku_version" not in data
-            assert "private-key" not in result.content[0].text
+    def unexpected_product_access(*args, **kwargs):
+        pytest.fail("Current-instance inspection must not access Agent Management APIs")
 
-    asyncio.run(dispatch())
+    client = SimpleNamespace(
+        list_platforms=unexpected_product_access,
+        get_agent_management_client=unexpected_product_access,
+        get_instance_info=lambda: SimpleNamespace(
+            raw={"nodeType": "DESIGN", "dssVersion": "15.3"}
+        ),
+    )
+    monkeypatch.setattr(instances, "get_dss_client", lambda: client)
+    monkeypatch.setattr(
+        "dataiku_mcp.auth.dataikuapi.AgentManagementClient", unexpected_product_access
+    )
+    data = json.loads(asyncio.run(instances.get_current_instance(None)))
+    assert data["connection_status"] == "connected"
+    assert data["dataiku_version"] == "15.3"
+    assert data["instance_type"] == "agent-management"
 
 
 @pytest.mark.parametrize(

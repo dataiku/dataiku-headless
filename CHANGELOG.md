@@ -1,3 +1,21 @@
+## v0.11.0 (2026-12-09)
+
+### Feat
+
+- **agent-management**: discover agents across connected platforms, track agent metrics, and set risk ratings (#239)
+- **govern**: manage governance documentation, workflows, risk, and sign-offs for Dataiku projects, models, and agents (#174)
+- **cobuild**: select Dataiku Agent Skills for Cobuild messages and choose the intelligence level (#244)
+- **tags**: inspect global tags (#237)
+- **cobuild**: allow scoped managed-folder file edits (#243)
+
+### Fix
+
+- **setup**: simplify uv and package installation
+
+### Dependencies
+
+- **dataiku-api-client**: update the Dataiku Python API client from 14.7.2 to 15.3.0. Dataiku instances running 14.7.0+ remain supported and do not require upgrading; some Headless functionality requires newer instance versions.
+
 ## v0.10.0 (2026-11-24)
 
 ### Feat

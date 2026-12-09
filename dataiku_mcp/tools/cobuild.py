@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import threading
 import uuid
+from copy import copy
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Annotated, Literal
@@ -36,11 +37,13 @@ from dataiku_mcp.utils.serialization import columnar, compact_json, omit_empty
 from dataiku_mcp.utils.validation import (
     require_non_empty_string as _require_non_empty_string,
 )
+from dataiku_mcp.utils.validation import require_non_empty_strings
 
 TURN_WAIT_TIMEOUT_SECONDS = 240
 
 ProjectKey = Annotated[str, Field(description="Must match the conversation's project.")]
 ClientApplication = Literal["dataiku-headless", "dataiku-migrate"]
+IntelligenceLevel = Literal["LIGHT", "MEDIUM", "HIGH", "VERY_HIGH"]
 
 
 @dataclass
@@ -316,6 +319,34 @@ async def start_cobuild_conversation(
 
 @mcp.tool(
     meta=PROJECT_EDIT_POLICY,
+    title="List Cobuild Skills",
+    annotations={
+        "readOnlyHint": True,
+        "destructiveHint": False,
+        "idempotentHint": True,
+        "openWorldHint": False,
+    },
+)
+async def list_cobuild_skills(conversation_id: str, project_key: ProjectKey) -> str:
+    """Discover the skills a Cobuild conversation can use in its project.
+
+    Requires Dataiku 15.3+; discovery may fail on older instances.
+    """
+    conversation_id = _require_non_empty_string(conversation_id, "conversation_id")
+    project_key = _require_non_empty_string(project_key, "project_key")
+    entry = _require_conversation_entry(conversation_id, project_key)
+
+    def call():
+        # Use this request's credentials without replacing an in-flight turn's client.
+        conversation = copy(entry.sdk_conversation)
+        conversation.client = get_dss_client(entry.client_application)
+        return conversation.list_skills()
+
+    return compact_json({"skills": await run_blocking(call)})
+
+
+@mcp.tool(
+    meta=PROJECT_EDIT_POLICY,
     title="Send Cobuild Message",
     annotations={
         "readOnlyHint": False,
@@ -331,13 +362,27 @@ async def send_cobuild_message(
     ctx: Context,
     allow_edit_project: Annotated[
         bool,
-        Field(description="Permits project changes; default false is inspect-only."),
+        Field(description="Permits changes to project assets for this turn."),
     ] = False,
+    allow_edit_managed_folder_contents: Annotated[
+        list[str] | None,
+        Field(
+            description="Managed folder IDs whose files Cobuild may modify this turn."
+        ),
+    ] = None,
+    skills: Annotated[
+        list[str] | None, Field(description="Skill names from list_cobuild_skills.")
+    ] = None,
+    intelligence_level: IntelligenceLevel | None = None,
 ) -> str:
     """Ask Cobuild to inspect a project, or to build or change assets."""
     conversation_id = _require_non_empty_string(conversation_id, "conversation_id")
     project_key = _require_non_empty_string(project_key, "project_key")
     message = _require_non_empty_string(message, "message")
+    folder_ids = require_non_empty_strings(
+        allow_edit_managed_folder_contents or [], "allow_edit_managed_folder_contents"
+    )
+    skill_names = require_non_empty_strings(skills or [], "skills")
     await ctx.info(f"Sending Cobuild message to conversation {conversation_id}...")
     entry = _require_conversation_entry(conversation_id, project_key)
 
@@ -363,7 +408,11 @@ async def send_cobuild_message(
     def call():
         entry.sdk_conversation.client = get_dss_client(entry.client_application)
         return entry.sdk_conversation.send_message(
-            message, allow_edit_project=allow_edit_project
+            message,
+            allow_edit_project=allow_edit_project,
+            allow_edit_managed_folder_contents=folder_ids,
+            skills=skill_names,
+            intelligence_level=intelligence_level,
         )
 
     turn = _start_turn(conversation_id, entry, check, call)

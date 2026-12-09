@@ -121,7 +121,10 @@ def redact_sensitive_data(value: Any, *, redact_diagnostics: bool = True) -> Any
             parts = urlsplit(value)
             query = parse_qsl(parts.query, keep_blank_values=True)
             if "@" in parts.netloc or any(_is_sensitive_key(key) for key, _ in query):
-                host = parts.netloc.rsplit("@", 1)[-1]
+                authority = parts.netloc
+                if "@" in authority:
+                    host = authority.rsplit("@", 1)[1]
+                    authority = f"{_CONNECTION_SECRET_REDACTION}@{host}"
                 query = [
                     (
                         key,
@@ -132,7 +135,13 @@ def redact_sensitive_data(value: Any, *, redact_diagnostics: bool = True) -> Any
                     for key, item in query
                 ]
                 return urlunsplit(
-                    (parts.scheme, host, parts.path, urlencode(query), parts.fragment)
+                    (
+                        parts.scheme,
+                        authority,
+                        parts.path,
+                        urlencode(query),
+                        parts.fragment,
+                    )
                 )
         except ValueError:
             return _CONNECTION_SECRET_REDACTION

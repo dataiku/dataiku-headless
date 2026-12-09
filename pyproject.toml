@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "dataiku-headless"
-version = "0.10.0"
+version = "0.11.0"
 description = "Headless Dataiku agent kit: a FastMCP server for operating Dataiku from an AI agent harness. The companion agent skill library ships via the Claude Code / Codex / Cortex Code plugin, not this package."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -21,7 +21,7 @@ classifiers = [
 ]
 dependencies = [
     "fastmcp>=3.4.5,<4",
-    "dataiku-api-client>=14.7.2",
+    "dataiku-api-client>=15.3.0",
     "pydantic>=2.14,<3",
     "python-dotenv",
     "requests>=2.32",
