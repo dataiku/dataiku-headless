@@ -31,7 +31,6 @@ from mcp.types import CallToolRequestParams
 
 from .auth import exchange_http_token
 from .config import http, request, stdio
-from .executors import run_blocking
 from .instance_policy import (
     INSTANCE_MANAGEMENT_POLICY,
     SUPPORTED_DSS_INSTANCE_TYPES,
@@ -106,13 +105,7 @@ class RequestContextMiddleware(Middleware):
 
         try:
             tool_name = context.message.name
-            instance_name = (
-                (context.message.arguments or {}).get("instance")
-                if tool_name == "execute"
-                else None
-            )
-            if instance_name is None:
-                pinned_instance_reset_token = request.pin_current_instance()
+            pinned_instance_reset_token = request.pin_current_instance()
             tool_server = (
                 context.fastmcp_context.fastmcp if context.fastmcp_context else mcp
             )
@@ -124,9 +117,6 @@ class RequestContextMiddleware(Middleware):
                     'Pass the script to execute as "code" and choose access="read" or "write". '
                     'For tool discovery, call search directly with "query".'
                 )
-            if instance_name is not None:
-                selected = await run_blocking(request.select_instance, instance_name)
-                pinned_instance_reset_token = request.pin_current_instance(selected)
             try:
                 instance = request.get_pinned_instance()
             except ValueError:

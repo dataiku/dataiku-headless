@@ -22,6 +22,7 @@ from types import SimpleNamespace
 
 from dataikuapi.dss.projectdeployer import DSSProjectDeployer
 from fastmcp import Client, Context, FastMCP
+from fastmcp.exceptions import ToolError
 from mcp.shared.exceptions import McpError
 import pytest
 
@@ -81,6 +82,12 @@ async def synthetic():
         state.calls.append(refresh)
         return '{"columns": ["label"], "rows": [["private-value"]]}'
 
+    @app.tool(annotations={"readOnlyHint": False, "destructiveHint": True})
+    def build_datasets(fail: bool = False) -> str:
+        if fail:
+            raise ToolError("Build request lost its connection.")
+        return '{"status": "build_poll_failed", "hint": "Inspect recent jobs."}'
+
     @app.tool
     async def pending(ctx: Context) -> str:
         state.request_id = ctx.request_context.request_id
@@ -136,6 +143,43 @@ async def test_errors_guide_recovery_without_leaking_values(synthetic, capfd):
     assert bounded.data["truncated"] is True
     assert bounded.data["size"] == 20001
     assert bounded.data["preview"] == "x" * 2000
+
+
+async def test_failed_scripts_guide_recovery_after_writes(synthetic):
+    client = synthetic.client
+    result = await _run(client, "return await call_tool('build_datasets')", **WRITE)
+    assert json.loads(result.content[0].text) == {
+        "status": "build_poll_failed",
+        "hint": "Inspect recent jobs.",
+    }
+
+    completed = await _error(
+        client,
+        "job = await call_tool('build_datasets')\nreturn job['job_id']",
+        **WRITE,
+    )
+    assert "KeyError" in completed
+    assert "top-level keys: ['status', 'hint']" in completed
+    assert "Completed write calls: build_datasets." in completed
+    assert "Inspect state before retrying." in completed
+    assert "Re-run only the affected read" not in completed
+
+    unknown = await _error(
+        client,
+        """
+rows = await call_tool("get_dataset_metrics", {"refresh": False})
+try:
+    await call_tool("build_datasets", {"fail": True})
+except Exception:
+    pass
+return rows[0]["missing"]
+""",
+        **WRITE,
+    )
+    assert "KeyError" in unknown
+    assert "Write outcomes unknown: build_datasets." in unknown
+    assert "Inspect state before retrying." in unknown
+    assert "Re-run only the affected read" not in unknown
 
 
 @pytest.mark.parametrize("interrupt", ["cancel", "timeout"])
@@ -200,6 +244,47 @@ async def test_documented_call_tool_names_exist():
         *ROOT.glob("skills/**/*.md"),
     ]:
         assert set(calls.findall(doc.read_text())) <= names, doc
+
+
+@pytest.mark.parametrize("transport", ["stdio", "http"])
+async def test_execute_selects_instance_only_after_argument_validation(
+    monkeypatch, registry, transport
+):
+    profiles = {kind: _instance(kind) for kind in ("design", "automation")}
+    if transport == "http":
+        _http_setup(monkeypatch)
+        selections = {"issuer": {"alice": "design"}}
+        monkeypatch.setattr(
+            http, "get_instances_and_selections", lambda: (profiles, selections)
+        )
+        monkeypatch.setattr(
+            http,
+            "set_user_selection",
+            lambda iss, sub, name: selections[iss].update({sub: name}),
+        )
+    else:
+        monkeypatch.setattr(stdio, "get_instances", lambda: profiles)
+
+    code = "return [row['name'] for row in await call_tool('list_instances') if row['active']]"
+    for args, message in [
+        ({"code": code, "instance": "automation"}, "access"),
+        ({"code": code, "access": "bogus", "instance": "automation"}, "access"),
+        ({"code": [], "access": "read", "instance": "automation"}, "code"),
+        ({"code": code, "access": "read", "instance": ["automation"]}, "string"),
+        (
+            {"code": code, "access": "read", "instance": "missing"},
+            "Unknown instance 'missing'",
+        ),
+    ]:
+        result = await registry.call_tool("execute", args, raise_on_error=False)
+        assert result.is_error and message in result.content[0].text
+        current = await _run(registry, code)
+        assert json.loads(current.content[0].text) == ["design"]
+
+    switched = await _run(registry, code, instance="automation")
+    assert json.loads(switched.content[0].text) == ["automation"]
+    current = await _run(registry, code)
+    assert json.loads(current.content[0].text) == ["automation"]
 
 
 async def test_deployer_write_uses_the_callers_pinned_instance(monkeypatch, registry):

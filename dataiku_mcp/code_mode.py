@@ -32,6 +32,8 @@ from pydantic import Field
 from pydantic_core import to_json
 from pydantic_monty import AsyncMonty, MontyRuntimeError
 
+from .config import request
+from .executors import run_blocking
 from .instance_policy import INSTANCE_MANAGEMENT_POLICY
 from .operations.catalog import OPERATIONS
 from .server import DSS_INDEPENDENT_TOOL_TAG
@@ -369,6 +371,7 @@ def add_code_mode(mcp: FastMCP) -> None:
         """Run Python with await call_tool(name, params). Choose read or write access for every script. Use write for mutations, including opening a Cobuild conversation. Return the answer or the write IDs."""
         calls = 0
         completed = []
+        completed_writes = []
         unconfirmed_writes = []
         result_tools = {}
         pending = set()
@@ -413,6 +416,7 @@ def add_code_mode(mcp: FastMCP) -> None:
                 completed.append(name)
                 if writes:
                     unconfirmed_writes.remove(name)
+                    completed_writes.append(name)
             finally:
                 _nested_name.reset(token)
             text = result.content[0].text
@@ -440,6 +444,11 @@ def add_code_mode(mcp: FastMCP) -> None:
             task.add_done_callback(pending.discard)
             return await task
 
+        instance_token = None
+        if instance is not None:
+            selected = await run_blocking(request.select_instance, instance)
+            instance_token = request.pin_current_instance(selected)
+
         try:
             with fail_after(SCRIPT_TIMEOUT_SECONDS):
                 async with (
@@ -463,6 +472,7 @@ def add_code_mode(mcp: FastMCP) -> None:
             return _bounded(value, text, len(text))
         except Exception as exc:
             detail = "Script timed out" if isinstance(exc, TimeoutError) else str(exc)
+            inspect_state = bool(completed_writes or unconfirmed_writes)
             if (
                 isinstance(exc, MontyRuntimeError)
                 and isinstance(exc.exception(), (KeyError, AttributeError, TypeError))
@@ -472,17 +482,23 @@ def add_code_mode(mcp: FastMCP) -> None:
                     f"{_signature(tool)} — {structure}"
                     for tool, structure in result_tools.values()
                 )
-                detail = (
-                    f"{type(exc.exception()).__name__}. Re-run only the affected read."
-                    f"\nCompleted result structures:\n{results}"
-                )
+                detail = f"{type(exc.exception()).__name__}."
+                if not inspect_state:
+                    detail += " Re-run only the affected read."
+                detail += f"\nCompleted result structures:\n{results}"
             message = (
                 f"{detail[:8000]}\nCompleted calls: {', '.join(completed) or 'none'}."
             )
+            if completed_writes:
+                message += f"\nCompleted write calls: {', '.join(completed_writes)}."
             if unconfirmed_writes:
-                message += f"\nWrite outcomes unknown: {', '.join(unconfirmed_writes)}. Inspect state before retrying."
+                message += f"\nWrite outcomes unknown: {', '.join(unconfirmed_writes)}."
+            if inspect_state:
+                message += "\nInspect state before retrying."
             raise ToolError(message) from exc
         finally:
+            if instance_token is not None:
+                request.reset_pinned_instance(instance_token)
             for task in pending:
                 task.cancel()
             with CancelScope(shield=True):
