@@ -208,6 +208,8 @@ def _test_connection(values: dict) -> None:
         )
         client._session.request = partial(client._session.request, timeout=15)
         if values["instance_type"] == "agent-management":
+            # Probe Agent Management directly: get_auth_info() creates another
+            # SDK client that would bypass this session's request timeout.
             client.list_platforms()
         else:
             client.get_auth_info()
