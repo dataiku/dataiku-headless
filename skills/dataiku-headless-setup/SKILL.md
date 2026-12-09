@@ -25,14 +25,16 @@ Bring a new or broken plugin installation to a verified Dataiku connection. A re
 
    > I couldn't download the Python packages Dataiku Headless needs from PyPI.
    > Does your organization have an approved Python package mirror? If so,
-   > please share the URL your IT team gave you.
+   > ask your IT team for the mirror URL if you don't already have it,
+   > then paste it here.
 
    If the user provides a mirror, use uv 0.13.13 or later and follow
    [Astral's proxy index guide](https://docs.astral.sh/uv/concepts/indexes/#proxy-indexes).
    Use the mirror details the user already provided. If the package download
-   URL is still missing, give the user this question to forward to IT:
+   URL is still missing, use this follow-up.
 
-   > What URL should uv use to download package files from this mirror?
+   > Ask your IT team for the package download URL for this mirror,
+   > then paste it here.
 
    Configure the proxy where the MCP client's uv process can read it. The
    shipped lockfile records PyPI artifact URLs, so `UV_DEFAULT_INDEX` alone can
