@@ -1,10 +1,10 @@
 # Code mode
 
-Use this guide when the Dataiku server exposes `search` and `execute`. Follow the usual object and Cobuild guides. Call every tool they name through `await call_tool(name, params)` inside `execute`. Each script starts fresh. Pass a configured profile name as `instance` to switch instances. After validating the tool arguments, `execute` saves the selection for later calls and uses that profile throughout the script.
+Use this guide when the Dataiku server exposes `search` and `execute`. Follow the usual object and Cobuild guides. Call every tool they name through `await call_tool(name, params)` inside `execute`. Each script starts fresh. When a guide calls for `switch_instance`, pass a configured profile name as `instance` on `execute`. After validating the tool arguments, `execute` saves the selection for later calls and uses that profile throughout the script.
 
 ## Discover and inspect
 
-Always search before the first call to a tool whose signature you have not seen. Search with exact names from a guide or keywords such as `dataset columns`. Request related names together, for example `list_datasets list_recipes`. An empty query lists names by module. On a near miss, search for the suggested name to see its signature.
+If your host defers tools, use its tool search to load `search` and `execute` once. In Claude Code, use `select:mcp__dataiku__search,mcp__dataiku__execute`. Then call Dataiku `search` with a `query` before the first call to a tool whose signature you have not seen. Search with exact names from a guide or keywords such as `dataset columns`. Request related names together, for example `list_datasets list_recipes`. An empty query lists names by module. On a near miss, search for the suggested name to see its signature.
 
 Read the parameter names, types and defaults. A JSON-valued string argument needs serialized JSON. The arrow shows known decoded fields, `?` means optional, and `...` omits detail. Set `access="read"` on each read script. Both write and destructive effects require `access="write"`. Read stored dataset metrics with `refresh=False`. The default refresh computes and stores metrics.
 
@@ -12,7 +12,21 @@ Exact `{columns, rows}` tables become lists of row dictionaries, also when neste
 
 ## Read and reduce
 
-After discovering both signatures, gather independent reads and count only the rows matching the requested predicates. Substitute the project from the task.
+To find SQL query recipes in a named project, search for `list_projects list_recipes` and substitute the requested project name below.
+
+```python
+execute(access="read", code="""
+target = "PROJECT_NAME"
+found = await call_tool("list_projects", {"search": target})
+keys = [p["projectKey"] for p in found["projects"] if target in (p["name"], p["projectKey"])]
+if len(keys) != 1:
+    return {"matching_keys": keys}
+recipes = await call_tool("list_recipes", {"project_key": keys[0]})
+return {"project_key": keys[0], "recipes": [r["name"] for r in recipes if r["type"] == "sql_query"]}
+""")
+```
+
+To summarize independent reads, first discover `list_datasets` and `list_recipes`. Substitute the project key below.
 
 ```python
 import asyncio

@@ -5,23 +5,7 @@ description: Use for Dataiku tasks including projects, flows, datasets, recipes,
 
 # Dataiku Headless
 
-## When the server shows only `search` and `execute`
-
-You are in code mode. If your host defers tools, load those two once (Claude Code example: `select:mcp__dataiku__search,mcp__dataiku__execute`). Find every tool a guide names with Dataiku `search`, never with the host's tool search. Batch exact names, for example `list_projects list_recipes`. Call `search` with `{query}` and `execute` with `{code, access}`. To verify SQL query recipes in a named project, substitute the requested name and run:
-
-```python
-execute(access="read", code="""
-target = "PROJECT_NAME"
-found = await call_tool("list_projects", {"search": target})
-keys = [p["projectKey"] for p in found["projects"] if target in (p["name"], p["projectKey"])]
-if len(keys) != 1:
-    return {"matching_keys": keys}
-recipes = await call_tool("list_recipes", {"project_key": keys[0]})
-return {"project_key": keys[0], "recipes": [r["name"] for r in recipes if r["type"] == "sql_query"]}
-""")
-```
-
-Use `execute(access="write", code=...)` for one authorized write, including `start_cobuild_conversation`. Return its IDs. Scripts cannot call `switch_instance`. Where a guide says to switch, pass the profile name as `execute(..., instance=NAME)`. Deployer and Govern operation IDs such as `govern.get_artifact` are `operation_id` arguments, not tools. Search `deployer`, `govern` or an exact ID for its route. See the [code mode guide](./references/code-mode.md) for decoded shapes, operations and error recovery.
+If the Dataiku server exposes only `search` and `execute`, read the [code mode guide](./references/code-mode.md) first.
 
 Start by identifying the configured instance type. The default project workflow is for Design. Inspect before acting, use Cobuild for project construction, and verify results.
 
