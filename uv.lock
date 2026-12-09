@@ -491,7 +491,7 @@ sdist = { url = "https://files.pythonhosted.org/packages/7c/5f/7421330a9c4da7736
 
 [[package]]
 name = "dataiku-headless"
-version = "0.10.0"
+version = "0.11.0"
 source = { editable = "." }
 dependencies = [
     { name = "dataiku-api-client" },
