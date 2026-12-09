@@ -91,8 +91,10 @@ skills that guide the assistant through inspection, building, and verification.
 Cobuild handles changes to project logic and can edit files in authorized managed
 folders. You can return to an ongoing Cobuild conversation, answer its questions,
 and review the resulting project. Select a DSS Agent Skill or intelligence level
-when sending a Cobuild request that needs one. In Plan mode, review and revise
-Cobuild’s proposed milestones before approving the build.
+when sending a Cobuild request that needs one. In Plan mode, Headless reviews,
+revises, and approves Cobuild’s plan within the user's existing authorization,
+involving the user when their judgment or additional permission is needed, or
+when they asked to review the plan before execution.
 
 For detailed workflows, see the [agent skill guide](skills/dataiku-headless/SKILL.md).
 
