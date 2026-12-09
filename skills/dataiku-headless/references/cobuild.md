@@ -54,8 +54,8 @@ Do not use this guide when:
 
 ## Prompt Guidance
 
-- When the user requests a DSS Agent Skill, use `list_cobuild_skills` for the conversation and pass the returned `name` in `skills`. The list reflects skills configured for Cobuild in DSS. Creating a DSS Agent Skill alone does not make it selectable. Selection applies to one message.
-- Leave `intelligence_level` unset to use DSS defaults. Set it when the user requests a specific level and the instance supports the choice.
+- When the user requests a Dataiku Agent Skill, use `list_cobuild_skills` for the conversation and pass the returned `name` in `skills`. The list reflects skills configured for Cobuild in Dataiku. Creating a Dataiku Agent Skill alone does not make it selectable. Selection applies to one message.
+- Leave `intelligence_level` unset to use Dataiku defaults. Set it when the user requests a specific level and the instance supports the choice.
 - Unless the user explicitly requests otherwise, keep each turn to one coherent unit of work. For example, creating a recipe, adding descriptions to a number of objects, editing a Wiki. The intention here is to not submit large, monolithic instructions to Cobuild that cover many actions at once.
 - Large transformations may hit Cobuild's server-side time cap and end mid-turn. After a timed-out turn, inspect the project to see what was actually created, then re-issue instructions covering only the remaining work.
 - Include the user's explicit requirements in the instruction, using their wording for names, titles, and formats, and avoid narrowing, deferring, or substituting what was asked for without checking with the user.
@@ -71,7 +71,7 @@ Do not use this guide when:
 | Goal | Tool |
 | --- | --- |
 | Start a new Cobuild conversation for a project | `start_cobuild_conversation` |
-| Discover available DSS Agent Skills | `list_cobuild_skills` |
+| Discover available Dataiku Agent Skills | `list_cobuild_skills` |
 | Continue a Cobuild conversation | `send_cobuild_message` |
 | Approve or cancel a Cobuild delete confirmation request | `answer_cobuild_confirmation` |
 | Answer a Cobuild question request | `answer_cobuild_question` |
