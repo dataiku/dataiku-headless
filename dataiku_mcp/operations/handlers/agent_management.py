@@ -22,8 +22,11 @@ from dataikuapi.agentmanagement.agent import AgentFilter
 from dataikuapi.utils import DataikuException
 from requests import RequestException
 from requests.exceptions import SSLError
-from ...auth import get_agent_management_client, require_dss_admin
+from ...auth import get_agent_management_client
 from ...executors import run_blocking
+from ...utils import directory
+from ...utils.directory import Offset
+from ...utils.identity_sources import IdentitySourceType
 from ..models import OperationArguments
 from ...utils.connections import (
     ConnectionCategoryFilter,
@@ -810,38 +813,55 @@ async def list_connections(
     )
 
 
-async def _list_directory(admin_list, basic_list):
-    def run(client):
-        dss = client.get_dssclient()
-        try:
-            require_dss_admin(dss)
-        except PermissionError:
-            return basic_list(dss)
-        return admin_list(dss)
-
-    return await _execute(run)
-
-
-async def list_users():
-    """List user identities without security settings."""
-    users = await _list_directory(
-        lambda c: c.list_users(),
-        lambda c: [user.get_raw() for user in c.list_users_info()],
+async def list_users(
+    search: Annotated[
+        str,
+        Field(description="Substring matched against login, display name, and email."),
+    ] = "",
+    groups: Annotated[
+        list[str] | None,
+        Field(description="Keeps users in at least one of these groups."),
+    ] = None,
+    offset: Offset = 0,
+    limit: Annotated[int, Field(description="Capped at 100.")] = 20,
+    include_activity: Annotated[
+        bool, Field(description="Include login and session timestamps; requires admin.")
+    ] = False,
+) -> dict:
+    """Find users and exact logins, with optional activity timestamps for admins."""
+    return await directory.list_users(
+        search=search,
+        groups=groups,
+        offset=offset,
+        limit=limit,
+        include_activity=include_activity,
     )
-    return [
-        {"login": user.get("login"), "display_name": user.get("displayName")}
-        for user in users
-    ]
 
 
-async def list_groups():
-    """List group names, including descriptions for administrators."""
-    return await _list_directory(
-        lambda c: [
-            {"name": group.get("name"), "description": group.get("description")}
-            for group in c.list_groups()
-        ],
-        lambda c: [{"name": group.name} for group in c.list_groups_info()],
+async def list_groups(
+    search: Annotated[
+        str, Field(description="Substring matched against group names.")
+    ] = "",
+    source_type: IdentitySourceType | None = None,
+    is_admin: Annotated[
+        bool | None, Field(description="Keeps only admin, or only non-admin, groups.")
+    ] = None,
+    include_permissions: Annotated[
+        bool, Field(description="Adds each group's global permissions. Admin only.")
+    ] = False,
+    offset: Annotated[
+        int, Field(description="Zero-based offset into the matches.")
+    ] = 0,
+    limit: Annotated[int, Field(description="Capped at 10.")] = 5,
+) -> dict:
+    """Find group names to assign; admins also see permissions and mappings."""
+    return await directory.list_groups(
+        search=search,
+        source_type=source_type,
+        is_admin=is_admin,
+        include_permissions=include_permissions,
+        offset=offset,
+        limit=limit,
     )
 
 

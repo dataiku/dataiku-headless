@@ -928,7 +928,11 @@ def _agent_management(name, example, *, write=False, destructive=False):
         arguments=arguments_for(handler),
         handler=handler,
         requirements="Requires SDK 15.3+ and compatible Agent Management permissions; supports stdio and delegated HTTP.",
-        response_contract="Redacted SDK records. Retain task scope and revision for recovery; never retry uncertain writes automatically.",
+        response_contract=(
+            "Paginated columnar directory records with total, matched and returned counts and next_offset. Fields and admin-only options depend on caller permissions."
+            if name in {"list_users", "list_groups"}
+            else "Redacted SDK records. Retain task scope and revision for recovery; never retry uncertain writes automatically."
+        ),
         example=example,
         destructive=destructive,
     )

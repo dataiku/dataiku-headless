@@ -68,8 +68,17 @@ def boundary(monkeypatch, admin_access):
                 "DatabricksModelDeployment": ["agent-workspace"],
                 "SnowflakeAgents": ["snowflake-agents"],
             }.get(connection_type, [])
+        elif path.endswith("/admin/users-activity"):
+            payload = [{"login": "operator", "lastSuccessfulLogin": 123}]
         elif path.endswith(("/users", "/users/")):
-            payload = [{"login": "operator", "displayName": "Agent Operator"}]
+            payload = [
+                {
+                    "login": "operator",
+                    "displayName": "Agent Operator",
+                    "groups": ["operators"],
+                    "enabled": True,
+                }
+            ]
         elif path.endswith("/admin/groups/"):
             payload = [{"name": "operators", "description": "Agent operators"}]
         elif path.endswith("/groups"):
@@ -239,13 +248,14 @@ def test_list_connections_rejects_combined_filters(boundary):
 
 @pytest.mark.parametrize("admin_access", [True, False])
 def test_directory_results_match_caller_permissions(boundary, admin_access):
-    assert asyncio.run(am.list_users()) == [
-        {"login": "operator", "display_name": "Agent Operator"}
-    ]
-    expected_group = {"name": "operators"}
+    users = asyncio.run(am.list_users())
+    assert users["returned_users"] == 1
+    assert users["users"]["rows"][0][:2] == ["operator", "Agent Operator"]
+    groups = asyncio.run(am.list_groups())
+    assert groups["returned_groups"] == 1
+    assert groups["groups"]["rows"][0][0] == "operators"
     if admin_access:
-        expected_group["description"] = "Agent operators"
-    assert asyncio.run(am.list_groups()) == [expected_group]
+        assert groups["groups"]["rows"][0][1] == "Agent operators"
 
     paths = [urlsplit(req.url).path.removeprefix("/dip/publicapi") for req in boundary]
     assert paths == [
@@ -433,3 +443,105 @@ def test_tls_errors_propagate_unchanged(monkeypatch, failure_stage):
     with pytest.raises(SSLError) as caught:
         asyncio.run(am.list_platforms())
     assert caught.value is error
+
+
+@pytest.mark.parametrize("admin_access", [True, False])
+@pytest.mark.parametrize("kind", ["users", "groups"])
+@pytest.mark.parametrize(
+    "options", [{}, {"search": "operator", "limit": 1}, {"offset": 1, "limit": 1000}]
+)
+def test_directory_interface_parity(boundary, admin_access, kind, options):
+    from dataiku_mcp.tools import users, groups
+    from tests.utils.fakes import FakeContext
+
+    operation = get_operation("agent-management.list_" + kind)
+    from dataiku_mcp.tools.operations import run_read_operation
+
+    envelope = json.loads(
+        asyncio.run(run_read_operation(operation.operation_id, options))
+    )
+    assert envelope["operation_id"] == operation.operation_id
+    expected = envelope["result"]
+    tool = getattr(users if kind == "users" else groups, "list_" + kind)
+    actual = json.loads(asyncio.run(tool(FakeContext(), **options)))
+    assert actual == expected
+
+
+@pytest.mark.parametrize(
+    "kind, options",
+    [
+        ("users", {"include_activity": True}),
+        ("users", {"groups": ["operators"]}),
+        ("groups", {"include_permissions": True}),
+        ("groups", {"source_type": "LOCAL", "is_admin": False}),
+        ("users", {"offset": -1}),
+        ("groups", {"limit": 0}),
+    ],
+)
+@pytest.mark.parametrize("admin_access", [True, False])
+def test_directory_options_and_errors_match(boundary, kind, options):
+    from dataiku_mcp.tools import users, groups
+    from tests.utils.fakes import FakeContext
+
+    operation = get_operation("agent-management.list_" + kind)
+    tool = getattr(users if kind == "users" else groups, "list_" + kind)
+
+    async def invoke(call):
+        try:
+            value = await call()
+            return json.loads(value) if isinstance(value, str) else value
+        except (ValueError, PermissionError) as exc:
+            return type(exc), str(exc)
+
+    expected = asyncio.run(
+        invoke(lambda: operation.handler(**operation.validate(options)))
+    )
+    actual = asyncio.run(invoke(lambda: tool(FakeContext(), **options)))
+    assert actual == expected
+
+
+@pytest.mark.parametrize("kind", ["users", "groups"])
+def test_directory_argument_schemas_match(kind):
+    import inspect
+    from typing import get_type_hints
+    from pydantic import TypeAdapter
+    from dataiku_mcp.tools import users, groups
+
+    tool = getattr(users if kind == "users" else groups, "list_" + kind)
+    handler = get_operation("agent-management.list_" + kind).handler
+    tool_hints = get_type_hints(tool, include_extras=True)
+    handler_hints = get_type_hints(handler, include_extras=True)
+    for name, parameter in inspect.signature(handler).parameters.items():
+        assert parameter.default == inspect.signature(tool).parameters[name].default
+        assert (
+            TypeAdapter(handler_hints[name]).json_schema()
+            == TypeAdapter(tool_hints[name]).json_schema()
+        )
+
+
+@pytest.mark.parametrize("kind", ["users", "groups"])
+@pytest.mark.parametrize(
+    "error",
+    [
+        requests.exceptions.SSLError("certificate failed"),
+        requests.exceptions.ReadTimeout("timed out"),
+    ],
+)
+def test_directory_network_failures_do_not_fall_back(
+    boundary, monkeypatch, kind, error
+):
+    from dataiku_mcp.utils import directory
+    from dataiku_mcp.tools import users, groups
+    from tests.utils.fakes import FakeContext
+
+    async def fail():
+        raise error
+
+    monkeypatch.setattr(directory, "require_admin", fail)
+    tool = getattr(users if kind == "users" else groups, "list_" + kind)
+    handler = get_operation("agent-management.list_" + kind).handler
+    for call in [lambda: handler(), lambda: tool(FakeContext())]:
+        with pytest.raises(type(error)) as caught:
+            asyncio.run(call())
+        assert caught.value is error
+    assert not boundary
