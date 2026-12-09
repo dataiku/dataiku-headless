@@ -24,6 +24,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Annotated, Literal
 
+import requests
+import urllib3
 from fastmcp import Context
 from pydantic import Field
 
@@ -226,6 +228,53 @@ def _require_current_turn(
     return current_turn
 
 
+def _turn_never_started(exc: Exception, http_status: int | None) -> bool:
+    """Whether a failed Cobuild call proves that Dataiku did not start the turn."""
+    if http_status is not None:
+        # Dataiku and proxies reject with 4xx before a turn starts. A 5xx or an
+        # unreadable success can follow a turn that Dataiku already started.
+        return 400 <= http_status < 500
+    if isinstance(exc, requests.exceptions.ConnectTimeout):
+        return True
+    if isinstance(exc, requests.exceptions.ConnectionError) and exc.args:
+        # Refused connections and DNS failures subclass ConnectTimeoutError. The
+        # same exception class also wraps a connection dropped mid-request.
+        reason = getattr(exc.args[0], "reason", None)
+        return isinstance(reason, urllib3.exceptions.ConnectTimeoutError)
+    return False
+
+
+def _call_failure_result(
+    conversation_id: str,
+    entry: _Conversation,
+    turn: _Turn,
+    exc: Exception,
+    http_status: int | None,
+    never_started: bool,
+) -> dict:
+    result = {
+        "status": "failed" if never_started else "unknown",
+        "conversation_id": conversation_id,
+        "turn_id": turn.id,
+        "project_key": entry.project_key,
+        "project_url": _project_url(entry),
+        "error_type": type(exc).__name__,
+        "message": str(exc) or type(exc).__name__,
+        "is_confirmation_request": False,
+        "is_question_request": False,
+    }
+    if http_status is not None:
+        result["http_status"] = http_status
+    if not never_started:
+        result["next_action"] = (
+            "Dataiku may have received this request and run the turn, or may still "
+            "be running it. Do not resend it. Inspect the project, or its Cobuild "
+            "panel at project_url, to find what changed. Another message in this "
+            "conversation cancels the turn if it is still running."
+        )
+    return result
+
+
 def _start_turn(conversation_id: str, entry: _Conversation, check, call) -> _Turn:
     _require_turn_available(conversation_id, entry)
 
@@ -235,19 +284,26 @@ def _start_turn(conversation_id: str, entry: _Conversation, check, call) -> _Tur
     def run_turn() -> dict:
         turn.started.set()
         try:
+            client = get_dss_client(entry.client_application)
+        except Exception as exc:
+            return _call_failure_result(conversation_id, entry, turn, exc, None, True)
+        http_statuses: list[int] = []
+        client._session.hooks["response"].append(
+            lambda response, *_, **__: http_statuses.append(response.status_code)
+        )
+        entry.sdk_conversation.client = client
+        try:
             response = call()
         except Exception as exc:
-            return {
-                "status": "failed",
-                "conversation_id": conversation_id,
-                "turn_id": turn.id,
-                "project_key": entry.project_key,
-                "project_url": _project_url(entry),
-                "error_type": type(exc).__name__,
-                "message": str(exc) or type(exc).__name__,
-                "is_confirmation_request": False,
-                "is_question_request": False,
-            }
+            http_status = http_statuses[-1] if http_statuses else None
+            return _call_failure_result(
+                conversation_id,
+                entry,
+                turn,
+                exc,
+                http_status,
+                _turn_never_started(exc, http_status),
+            )
         return _terminal_turn_result(conversation_id, entry, turn, response)
 
     turn.task = asyncio.create_task(run_cobuild_blocking(run_turn))
@@ -406,7 +462,6 @@ async def send_cobuild_message(
             )
 
     def call():
-        entry.sdk_conversation.client = get_dss_client(entry.client_application)
         return entry.sdk_conversation.send_message(
             message,
             allow_edit_project=allow_edit_project,
@@ -459,7 +514,6 @@ async def answer_cobuild_confirmation(
             )
 
     def call():
-        entry.sdk_conversation.client = get_dss_client(entry.client_application)
         return entry.sdk_conversation.answer_confirmation(choice)
 
     turn = _start_turn(conversation_id, entry, check, call)
@@ -511,7 +565,6 @@ async def answer_cobuild_question(
             )
 
     def call():
-        entry.sdk_conversation.client = get_dss_client(entry.client_application)
         return entry.sdk_conversation.answer_question(
             answers,
             rejected=rejected,

@@ -21,6 +21,9 @@ import threading
 from types import SimpleNamespace
 
 import pytest
+import requests
+import urllib3
+from dataikuapi.utils import DataikuException
 from dataiku_mcp.config import request
 from dataiku_mcp.tools import cobuild
 
@@ -80,6 +83,7 @@ class Conversation:
         self.started = threading.Event()
         self.release = None
         self.error = None
+        self.http_status = None
 
     def list_skills(self):
         return [
@@ -105,6 +109,9 @@ class Conversation:
         self.started.set()
         if self.release:
             self.release.wait(timeout=5)
+        if self.http_status is not None:
+            for hook in self.client._session.hooks["response"]:
+                hook(SimpleNamespace(status_code=self.http_status))
         if self.error:
             raise self.error
         self.pending_confirmation = self.next_send.is_confirmation_request
@@ -131,6 +138,7 @@ class Conversation:
 class Client:
     def __init__(self, conversation=None):
         self.conversation = conversation or Conversation()
+        self._session = SimpleNamespace(hooks={"response": []})
 
     def get_project(self, _project_key):
         return SimpleNamespace(new_cobuild_conversation=lambda: self.conversation)
@@ -449,23 +457,100 @@ def test_timeout_retains_one_turn_until_its_result_is_polled(environment, monkey
     ]
 
 
-def test_sdk_exception_does_not_wedge_the_conversation(environment):
+def _connection_error(reason):
+    return requests.exceptions.ConnectionError(
+        urllib3.exceptions.MaxRetryError(None, "/dip/publicapi", reason)
+    )
+
+
+@pytest.mark.parametrize(
+    ("error", "http_status", "status"),
+    [
+        # The request never reached Dataiku, or Dataiku refused it before a turn.
+        (
+            _connection_error(urllib3.exceptions.NewConnectionError(None, "refused")),
+            None,
+            "failed",
+        ),
+        (
+            _connection_error(
+                urllib3.exceptions.NameResolutionError("dss", None, "dns")
+            ),
+            None,
+            "failed",
+        ),
+        (requests.exceptions.ConnectTimeout("connect timed out"), None, "failed"),
+        (DataikuException("DKUSecurityException: denied"), 403, "failed"),
+        # Dataiku may have started the turn before the client lost the reply.
+        (requests.exceptions.ReadTimeout("read timed out"), None, "unknown"),
+        (
+            requests.exceptions.ConnectionError(
+                urllib3.exceptions.ProtocolError("Connection aborted.")
+            ),
+            None,
+            "unknown",
+        ),
+        (requests.exceptions.ChunkedEncodingError("connection broken"), 200, "unknown"),
+        (
+            requests.exceptions.JSONDecodeError("Expecting value", "<html>", 0),
+            200,
+            "unknown",
+        ),
+        (
+            DataikuException("Unknown error: <html>504 Gateway Time-out</html>"),
+            504,
+            "unknown",
+        ),
+        (
+            DataikuException("java.lang.RuntimeException: Cobuild response timed out"),
+            500,
+            "unknown",
+        ),
+        (ConnectionError("connection failed"), None, "unknown"),
+    ],
+)
+def test_sdk_exception_reports_whether_the_turn_may_have_run(
+    environment, error, http_status, status
+):
     client, _ = environment
-    client.conversation.error = ConnectionError("connection failed")
+    client.conversation.error = error
+    client.conversation.http_status = http_status
 
     async def scenario():
         await start()
-        failed = await send()
-        assert failed["status"] == "failed"
-        assert not failed["is_confirmation_request"]
-        assert not failed["is_question_request"]
-        assert await poll(failed["turn_id"]) == failed
+        result = await send()
+        assert result["status"] == status
+        assert result["error_type"] == type(error).__name__
+        assert result.get("http_status") == http_status
+        assert ("next_action" in result) == (status == "unknown")
+        assert not result["is_confirmation_request"]
+        assert not result["is_question_request"]
+        assert await poll(result["turn_id"]) == result
 
         client.conversation.error = None
+        client.conversation.http_status = None
         assert (await send())["status"] == "completed"
 
     run(scenario())
     assert len(client.conversation.send_calls) == 2
+
+
+def test_client_setup_failure_reports_that_the_turn_never_started(
+    environment, monkeypatch
+):
+    async def scenario():
+        await start()
+
+        def no_client(*_):
+            raise ValueError("No Dataiku instances are configured.")
+
+        monkeypatch.setattr(cobuild, "get_dss_client", no_client)
+        result = await send()
+        assert result["status"] == "failed"
+        assert result["error_type"] == "ValueError"
+        assert "next_action" not in result
+
+    run(scenario())
 
 
 def test_turn_status_waits_for_and_returns_the_terminal_result(
@@ -708,14 +793,14 @@ def test_every_payload_carries_the_project_url(environment, monkeypatch):
     run(scenario())
 
 
-def test_failed_turn_payload_carries_the_project_url(environment):
+def test_call_failure_payload_carries_the_project_url(environment):
     client, _ = environment
     client.conversation.error = ConnectionError("connection failed")
 
     async def scenario():
         await start()
         failed = await send()
-        assert failed["status"] == "failed"
+        assert failed["status"] == "unknown"
         assert failed["project_url"] == PROJECT_URL
 
     run(scenario())
