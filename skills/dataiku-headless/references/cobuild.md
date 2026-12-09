@@ -56,7 +56,6 @@ Do not use this guide when:
 
 - When the user requests a DSS Agent Skill, use `list_cobuild_skills` for the conversation and pass the returned `name` in `skills`. The list reflects skills configured for Cobuild in DSS. Creating a DSS Agent Skill alone does not make it selectable. Selection applies to one message.
 - Leave `intelligence_level` unset to use DSS defaults. Set it when the user requests a specific level and the instance supports the choice.
-
 - Unless the user explicitly requests otherwise, keep each turn to one coherent unit of work. For example, creating a recipe, adding descriptions to a number of objects, editing a Wiki. The intention here is to not submit large, monolithic instructions to Cobuild that cover many actions at once.
 - Large transformations may hit Cobuild's server-side time cap and end mid-turn. After a timed-out turn, inspect the project to see what was actually created, then re-issue instructions covering only the remaining work.
 - Include the user's explicit requirements in the instruction, using their wording for names, titles, and formats, and avoid narrowing, deferring, or substituting what was asked for without checking with the user.
