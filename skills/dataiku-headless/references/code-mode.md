@@ -8,7 +8,7 @@ Always search before the first call to a tool whose signature you have not seen.
 
 Read the parameter names, types and defaults. A JSON-valued string argument needs serialized JSON. The arrow shows known decoded fields, `?` means optional, and `...` omits detail. Set `access="read"` on each read script. Both write and destructive effects require `access="write"`. Read stored dataset metrics with `refresh=False`. The default refresh computes and stores metrics.
 
-Exact `{columns, rows}` tables become lists of row dictionaries, also when nested. Other envelopes keep their keys. For example, `get_dataset_info` has top-level `columns`, while `get_dataset_sample` returns column names and positional rows along with sampling metadata. When unsure, inspect one result before looping. Index required fields directly. A fallback such as `.get("columns", [])` can turn a wrong field into a plausible count of zero.
+Exact `{columns, rows}` tables become lists of row dictionaries, also when nested. Other envelopes keep their keys. For example, `get_dataset_info` has top-level `columns`, while `get_dataset_sample` returns column names and positional rows along with sampling metadata. When unsure, inspect one result before looping. Index required fields directly. A fallback such as `.get("columns", [])` can turn a wrong field into a plausible count of zero. Returning an empty sequence from a script yields `[]`.
 
 ## Read and reduce
 

@@ -7,7 +7,7 @@ Set `DKU_MCP_CODE_MODE=1` on the stdio or HTTP server and restart. Set the clien
 | `search(query, limit=8)` | Get signatures, effects and known result shapes. Batch exact names, use keywords or pass an empty query for the index. A product group or exact operation ID leads to the existing registry tools. |
 | `execute(code, access, instance=None)` | Call tools with `await call_tool(name, params)` and return the answer. Each script declares `read` or `write` access. An explicit instance name selects the configured profile and pins it for the script. It stays selected for later calls. |
 
-The [code mode guide](../skills/dataiku-headless/references/code-mode.md) shows how to reduce reads, use the operation registry and recover a write. Scripts receive decoded JSON, including row dictionaries for columnar tables. A script that returns `None` supplies its captured prints as output.
+The [code mode guide](../skills/dataiku-headless/references/code-mode.md) shows how to reduce reads, use the operation registry and recover a write. Scripts receive decoded JSON, including row dictionaries for columnar tables. A script that returns `None` supplies its captured prints as output, or JSON `null` if it printed nothing. Empty sequences return `[]`.
 
 ## Limits and approvals
 

@@ -469,6 +469,9 @@ def add_code_mode(mcp: FastMCP) -> None:
                 text = "".join(printed)
                 return _bounded(text, text, print_size)
             text = value if isinstance(value, str) else to_json(value).decode()
+            # FastMCP otherwise emits no content blocks for these values.
+            if value is None or (isinstance(value, (list, tuple)) and not value):
+                return text
             return _bounded(value, text, len(text))
         except Exception as exc:
             detail = "Script timed out" if isinstance(exc, TimeoutError) else str(exc)

@@ -112,6 +112,15 @@ async def test_read_access_admits_reads_and_decodes_tables(synthetic):
     assert synthetic.calls == [False]
 
 
+@pytest.mark.parametrize(
+    ("code", "text"),
+    [("return []", "[]"), ("return ()", "[]"), ("return None", "null")],
+)
+async def test_empty_script_results_are_visible(synthetic, code, text):
+    result = await _run(synthetic.client, code)
+    assert [item.text for item in result.content] == [text]
+
+
 async def test_errors_guide_recovery_without_leaking_values(synthetic, capfd):
     client = synthetic.client
     write = "await call_tool('get_dataset_metrics')"
