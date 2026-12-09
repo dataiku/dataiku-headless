@@ -20,17 +20,24 @@ Bring a new or broken plugin installation to a verified Dataiku connection. A re
 
    A startup line on stderr followed by exit status 0 is expected. This checks standalone runtime startup, not the agent's MCP registration or connection. Do not substitute `uv sync --locked --script`: it caches downloads but leaves environment creation for the first server launch.
 
-   If uv cannot reach PyPI or `files.pythonhosted.org` and the organization
-   provides an approved PyPI mirror, use uv 0.13.13 or later and follow
-   [Astral's proxy index guide](https://docs.astral.sh/uv/concepts/indexes/#proxy-indexes).
-   Ask the package repository administrator for the mirror's Simple API URL and
-   artifact base URL. Configure the proxy where the MCP client's uv process can
-   read it.
+   If the warm-up fails because uv cannot reach PyPI or `files.pythonhosted.org`
+   and the user has not already provided a mirror URL, ask:
 
-   The shipped lockfile records PyPI artifact URLs, so `UV_DEFAULT_INDEX` alone
-   can still leave uv downloading from `files.pythonhosted.org`. Retry the same
-   `--locked` warm-up command, then continue to step 7 to verify MCP startup with
-   `list_instances`.
+   > I couldn't download the Python packages Dataiku Headless needs from PyPI.
+   > Does your organization have an approved Python package mirror? If so,
+   > please share the URL your IT team gave you.
+
+   If the user provides a mirror, use uv 0.13.13 or later and follow
+   [Astral's proxy index guide](https://docs.astral.sh/uv/concepts/indexes/#proxy-indexes).
+   Use the mirror details the user already provided. If the package download
+   URL is still missing, give the user this question to forward to IT:
+
+   > What URL should uv use to download package files from this mirror?
+
+   Configure the proxy where the MCP client's uv process can read it. The
+   shipped lockfile records PyPI artifact URLs, so `UV_DEFAULT_INDEX` alone can
+   still leave uv downloading from `files.pythonhosted.org`. Retry the same
+   `--locked` warm-up command, then continue to step 7.
 7. Retry `list_instances`. If the tools are still unavailable, reload the plugin or restart the agent once, then retry. If they are still missing, inspect the agent's MCP registration and startup error; do not repeat the warm-up/restart loop. Check the executable, script path, working directory, and any organization policy error before diagnosing a Dataiku connection problem.
 8. When `list_instances` succeeds, if no instance is configured, run `configure_instance` and have the user add an instance in the local browser manager, test it when supported, save it, and select **Done**. Design, Automation, Deployer and Govern require a successful connection test. Agent Management testing is unavailable; save its locally validated profile directly. Select **Switch to this instance after saving** to make it active. The manager stays open across operations; saving alone does not complete URL elicitation. If multiple instances exist without an active one, ask which to use and run `switch_instance`.
 9. Verify the active profile with `get_current_instance`. If its `connection_status` is `failed`, inspect the returned `error` before continuing. For SSL/TLS or certificate failures, follow [HTTPS certificate trust](#https-certificate-trust) before changing the profile. For other failures, diagnose the reported cause and use `configure_instance` when the profile needs correction; do not treat it as set up. If it is `unsupported`, the Agent Management profile is configured but its API tools are not implemented; explain this and offer to switch to a supported instance instead of repeating setup or probing DSS. Govern uses its own connection check in stdio; HTTP reports `unsupported_authentication`. When it is `connected`, validate access with a read allowed on that type: use the shared operation interface with `deployer.list_stages` for Deployer and `list_projects` for Design or Automation. Never request or repeat the API key in chat.
