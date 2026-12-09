@@ -12,6 +12,10 @@
 
 - **setup**: simplify uv and package installation
 
+### Dependencies
+
+- **dataiku-api-client**: update the bundled Python API client from 14.7.2 to 15.3.0 and raise the minimum required client version to 15.3.0
+
 ## v0.10.0 (2026-11-24)
 
 ### Feat
