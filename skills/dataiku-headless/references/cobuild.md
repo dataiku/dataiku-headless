@@ -52,6 +52,10 @@ Do not use this guide when:
 11. If Cobuild returns a question request, call `get_cobuild_turn_status` with its exact `turn_id`, then inspect its retained `question` object before using `answer_cobuild_question`.
 12. If an answer returns "No pending question/confirmation found," do not retry. Inspect the project or UI state, then continue the same conversation with a new message if appropriate.
 
+### In code mode
+
+Use the Cobuild scripts in the [code mode guide](./code-mode.md#write-once-and-verify). Starting a conversation, sending a message and answering a question or confirmation each take their own `execute(access="write", code=...)` script that returns the conversation and turn IDs. Poll `get_cobuild_turn_status` in a later read script while the turn is `queued` or `in_progress`, and return the latest result before the script deadline. After a timeout or cancellation, recover the current turn through `list_cobuild_conversations` and poll it before issuing another instruction.
+
 ## Prompt Guidance
 
 - Unless the user explicitly requests otherwise, keep each turn to one coherent unit of work. For example, creating a recipe, adding descriptions to a number of objects, editing a Wiki. The intention here is to not submit large, monolithic instructions to Cobuild that cover many actions at once.

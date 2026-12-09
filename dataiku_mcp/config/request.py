@@ -84,8 +84,14 @@ def get_instances() -> dict[str, DSSInstance]:
     return stdio.get_instances()
 
 
-def pin_current_instance() -> Token:
+def pin_current_instance(selected: DSSInstance | None = None) -> Token:
     """Snapshot the active instance for the current MCP request."""
+    if selected is not None:
+        return _pinned_instance.set(selected)
+    pinned = _pinned_instance.get()
+    if pinned is not None:
+        # A tool call nested in a code-mode script keeps the script's instance.
+        return _pinned_instance.set(pinned)
     identity = _http_identity.get()
     if identity is None:
         return _pinned_instance.set(stdio.get_current_instance())
@@ -124,7 +130,7 @@ def get_pinned_instance() -> DSSInstance:
     )
 
 
-def set_current_instance(name: str) -> dict:
+def select_instance(name: str) -> DSSInstance:
     """Select an instance for the current request or local process."""
     instances = get_instances()
     if name not in instances:
@@ -136,6 +142,11 @@ def set_current_instance(name: str) -> dict:
         http.set_user_selection(identity[0], identity[1], name)
     else:
         stdio.set_current_instance(selected)
+    return selected
+
+
+def set_current_instance(name: str) -> dict:
+    selected = select_instance(name)
     return {
         "name": selected.name,
         "url": selected.url,

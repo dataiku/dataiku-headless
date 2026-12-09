@@ -15,6 +15,7 @@
 """FastMCP server construction, request middleware, and transport startup."""
 
 import logging
+import os
 from pathlib import Path
 from typing import Any
 
@@ -103,14 +104,19 @@ class RequestContextMiddleware(Middleware):
             )
 
         try:
-            pinned_instance_reset_token = request.pin_current_instance()
             tool_name = context.message.name
+            pinned_instance_reset_token = request.pin_current_instance()
             tool_server = (
                 context.fastmcp_context.fastmcp if context.fastmcp_context else mcp
             )
             tool = await tool_server.get_tool(tool_name)
             if tool is None:
                 raise NotFoundError(f"Unknown tool: {tool_name!r}")
+            if tool_name == "execute" and "query" in (context.message.arguments or {}):
+                raise ValueError(
+                    'Pass the script to execute as "code" and choose access="read" or "write". '
+                    'For tool discovery, call search directly with "query".'
+                )
             try:
                 instance = request.get_pinned_instance()
             except ValueError:
@@ -144,7 +150,29 @@ class RequestContextMiddleware(Middleware):
                 request.reset_http_identity(http_identity_reset_token)
 
 
-mcp = FastMCP("Dataiku", middleware=[RequestContextMiddleware()])
+_CODE_MODE_ENABLED = os.getenv("DKU_MCP_CODE_MODE") == "1"
+_CODE_MODE_INSTRUCTIONS = (
+    "This Dataiku server is in code mode and exposes only `search` and `execute`. "
+    "Use the host's tool search only to load those two, then use this server's `search` "
+    "to find every Dataiku tool named in a skill or guide. "
+    "Call the discovered tool inside `execute` with `await call_tool(name, params)` "
+    'and choose `access="read"` or `access="write"` on every execution.'
+)
+
+mcp = FastMCP(
+    "Dataiku",
+    middleware=[RequestContextMiddleware()],
+    instructions=_CODE_MODE_INSTRUCTIONS if _CODE_MODE_ENABLED else None,
+)
+if _CODE_MODE_ENABLED:
+    try:
+        from .code_mode import add_code_mode
+    except ModuleNotFoundError as exc:
+        raise RuntimeError(
+            "DKU_MCP_CODE_MODE=1 needs pydantic-monty, which has no wheel for this platform."
+        ) from exc
+
+    add_code_mode(mcp)
 
 
 def run_stdio_server(settings_path: Path | None = None):

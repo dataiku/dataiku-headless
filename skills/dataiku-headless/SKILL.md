@@ -5,6 +5,8 @@ description: Use for Dataiku tasks including projects, flows, datasets, recipes,
 
 # Dataiku Headless
 
+If the Dataiku server exposes only `search` and `execute`, read the [code mode guide](./references/code-mode.md) first.
+
 Start by identifying the configured instance type. The default project workflow is for Design. Inspect before acting, use Cobuild for project construction, and verify results.
 
 ## Instance Types

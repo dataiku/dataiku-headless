@@ -7,13 +7,14 @@ description: Discover and execute Deployer and Govern operations with typed argu
 
 Deployer and Govern profiles use four fixed MCP tools: search_operations,
 describe_operation, run_read_operation and run_write_operation. Product actions
-are operation IDs, not individually registered MCP tools. The catalog stays stable
-across instance switches. Other profile types cannot use these tools.
+are operation IDs passed as the `operation_id` argument, not individually
+registered MCP tools. The catalog stays stable across instance switches. Other profile types cannot use these tools.
 
 ## Workflow
 
 1. Select the intended profile using list_instances, get_current_instance and
-   switch_instance. A configured node type is policy, not live feature detection.
+   switch_instance. In code mode, pass the profile name as `execute(..., instance=NAME)`.
+   A configured node type is policy, not live feature detection.
 2. Search by query, domain (deployer, govern), and effect.
    Search filters by selected type and returns all matching summaries in catalog
    declaration order, without pagination. Narrow the query or filters when useful.
@@ -52,4 +53,6 @@ missing feature from a single 404 or probe with writes.
 
 Adapters use public Python SDK methods only. Do not fall back to direct endpoint
 calls or another identity when coverage is missing. Project construction remains
-with Cobuild on supported Design profiles. No dynamic tool registration or code sandbox is used.
+with Cobuild on supported Design profiles. No dynamic tool registration is used.
+In code mode, scripts call these same four tools; see the
+[code mode guide](./code-mode.md).

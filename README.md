@@ -100,6 +100,12 @@ If your organization provides a custom Dataiku Headless plugin, follow its
 setup instructions. For more connection options, see
 [Connecting to Dataiku](docs/connecting-to-dataiku.md).
 
+### Optional code mode
+
+Set `DKU_MCP_CODE_MODE=1` on the MCP server to expose `search` and `execute`.
+Agents can discover tools and run sandboxed Python to filter or aggregate their results.
+See [code mode](docs/code-mode.md) for setup, limits and approvals.
+
 ## Contributing
 
 See [Contributing](CONTRIBUTING.md) to report an issue or open a pull request.
