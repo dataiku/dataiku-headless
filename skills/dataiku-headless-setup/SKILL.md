@@ -19,6 +19,27 @@ Bring a new or broken plugin installation to a verified Dataiku connection. A re
    - Windows PowerShell: `$null | uv run --quiet --locked --script "<plugin_root>\runtime\run_mcp.py" --transport stdio`
 
    A startup line on stderr followed by exit status 0 is expected. This checks standalone runtime startup, not the agent's MCP registration or connection. Do not substitute `uv sync --locked --script`: it caches downloads but leaves environment creation for the first server launch.
+
+   If the warm-up fails because uv cannot reach PyPI or `files.pythonhosted.org`
+   and the user has not already provided a mirror URL, ask:
+
+   > I couldn't download the Python packages Dataiku Headless needs from PyPI.
+   > Does your organization have an approved Python package mirror? If so,
+   > ask your IT team for the mirror URL if you don't already have it,
+   > then paste it here.
+
+   If the user provides a mirror, use uv 0.13.13 or later and follow
+   [Astral's proxy index guide](https://docs.astral.sh/uv/concepts/indexes/#proxy-indexes).
+   Use the mirror details the user already provided. If the package download
+   URL is still missing, use this follow-up.
+
+   > Ask your IT team for the package download URL for this mirror,
+   > then paste it here.
+
+   Configure the proxy where the MCP client's uv process can read it. The
+   shipped lockfile records PyPI artifact URLs, so `UV_DEFAULT_INDEX` alone can
+   still leave uv downloading from `files.pythonhosted.org`. Retry the same
+   `--locked` warm-up command, then continue to step 7.
 7. Retry `list_instances`. If the tools are still unavailable, reload the plugin or restart the agent once, then retry. If they are still missing, inspect the agent's MCP registration and startup error; do not repeat the warm-up/restart loop. Check the executable, script path, working directory, and any organization policy error before diagnosing a Dataiku connection problem.
 8. When `list_instances` succeeds, if no instance is configured, run `configure_instance` and have the user add an instance in the local browser manager, test it when supported, save it, and select **Done**. Design, Automation, Deployer, Govern and Agent Management require a successful connection test. Select **Switch to this instance after saving** to make it active. The manager stays open across operations; saving alone does not complete URL elicitation. If multiple instances exist without an active one, ask which to use and run `switch_instance`.
 9. Verify the active profile with `get_current_instance`. If its `connection_status` is `failed`, inspect the returned `error` before continuing. For SSL/TLS or certificate failures, follow [HTTPS certificate trust](#https-certificate-trust) before changing the profile. For other failures, diagnose the reported cause and use `configure_instance` when the profile needs correction; do not treat it as set up. Govern uses its own connection check in stdio; HTTP reports `unsupported_authentication`. `connected` confirms access to instance information, not product permissions. Validate access with a read allowed on that type: use the shared operation interface with `agent-management.list_platforms` for Agent Management or `deployer.list_stages` for Deployer and `list_projects` for Design or Automation. Never request or repeat the API key in chat.
