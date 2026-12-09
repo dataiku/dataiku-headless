@@ -14,7 +14,7 @@
 
 ### Dependencies
 
-- **dataiku-api-client**: update the bundled Python API client from 14.7.2 to 15.3.0 and raise the minimum required client version to 15.3.0
+- **dataiku-api-client**: update the Dataiku Python API client from 14.7.2 to 15.3.0. Dataiku instances running 14.7.0+ remain supported and do not require upgrading; some Headless functionality requires newer instance versions.
 
 ## v0.10.0 (2026-11-24)
 
