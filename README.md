@@ -88,9 +88,8 @@ predictions for new patients:
 
 Dataiku Headless connects your AI assistant to Dataiku through MCP and provides
 skills that guide the assistant through inspection, building, and verification.
-Cobuild handles changes to project logic and can edit files in authorized managed
-folders. You can return to an ongoing Cobuild conversation, answer its questions,
-and review the resulting project.
+Cobuild handles changes to project logic. You can return to an ongoing Cobuild
+conversation, answer its questions, and review the resulting project.
 
 For detailed workflows, see the [agent skill guide](skills/dataiku-headless/SKILL.md).
 
