@@ -18,7 +18,7 @@ from types import MappingProxyType
 from typing import Callable
 
 from .models import Operation, arguments_for
-from .handlers import deployer, govern
+from .handlers import deployer, govern, agent_management
 
 
 def _deployer(
@@ -917,7 +917,259 @@ _GOVERN_OPERATIONS = [
 ]
 
 
-OPERATIONS = {op.operation_id: op for op in _DEPLOYER_OPERATIONS + _GOVERN_OPERATIONS}
+def _agent_management(name, example, *, write=False, destructive=False):
+    handler = getattr(agent_management, name)
+    if name in {"list_users", "list_groups"}:
+        response_contract = "Paginated columnar directory records with total, matched and returned counts and next_offset. Fields and admin-only options depend on caller permissions."
+    elif name == "list_connections":
+        response_contract = "Connections as columnar name, type and category records; optional warning for an unknown type without matches."
+    else:
+        response_contract = "Redacted SDK records. Retain task scope and revision for recovery; never retry uncertain writes automatically."
+    return Operation(
+        operation_id="agent-management." + name,
+        domain="agent-management",
+        description=handler.__doc__,
+        effect="write" if write else "read",
+        allowed_instance_types=("agent-management",),
+        arguments=arguments_for(handler),
+        handler=handler,
+        requirements="Requires SDK 15.3+ and compatible Agent Management permissions; supports stdio and delegated HTTP.",
+        response_contract=response_contract,
+        example=example,
+        destructive=destructive,
+    )
+
+
+_AGENT_MANAGEMENT_OPERATIONS = [
+    _agent_management("get_instance_info", {}),
+    _agent_management("get_auth_info", {}),
+    _agent_management("list_connections", {}),
+    _agent_management("list_users", {}),
+    _agent_management("list_groups", {}),
+    _agent_management("list_executors", {}),
+    _agent_management("list_platforms", {}),
+    _agent_management(
+        "get_platform",
+        {"platform_id": "discovered-platform"},
+    ),
+    _agent_management(
+        "get_platform_settings",
+        {"platform_id": "discovered-platform"},
+    ),
+    _agent_management(
+        "create_platform",
+        {
+            "platform_id": "requested-platform",
+            "platform_type": "type-from-product",
+            "display_name": "Requested platform",
+        },
+        write=True,
+        destructive=False,
+    ),
+    _agent_management(
+        "update_platform_settings",
+        {
+            "platform_id": "discovered-platform",
+            "changes": {"displayName": "Requested name"},
+            "expected_revision": "revision-from-read",
+        },
+        write=True,
+        destructive=True,
+    ),
+    _agent_management("search_agents", {}),
+    _agent_management(
+        "get_agent",
+        {"platform_id": "discovered-platform", "agent_id": "discovered-agent"},
+    ),
+    _agent_management(
+        "get_agent_settings",
+        {"platform_id": "discovered-platform", "agent_id": "discovered-agent"},
+    ),
+    _agent_management(
+        "get_uptime_results",
+        {"platform_id": "discovered-platform", "agent_id": "discovered-agent"},
+    ),
+    _agent_management("get_available_metric_ids", {}),
+    _agent_management(
+        "get_metric_time_series",
+        {"metrics": ["qualified-metric-from-read"], "latest_only": True},
+    ),
+    _agent_management(
+        "get_metric_buckets",
+        {
+            "metrics": ["qualified-metric-from-read"],
+            "bucket": "DAY",
+            "from_time": 0,
+            "to_time": 86400000,
+        },
+    ),
+    _agent_management(
+        "start_platform_scan",
+        {"platform_id": "discovered-platform"},
+        write=True,
+        destructive=True,
+    ),
+    _agent_management(
+        "start_fetch_logs",
+        {"platform_id": "discovered-platform", "agent_id": "discovered-agent"},
+        write=True,
+        destructive=True,
+    ),
+    _agent_management(
+        "start_fetch_platform_operational_metrics",
+        {"platform_id": "discovered-platform", "agent_id": "discovered-agent"},
+        write=True,
+        destructive=True,
+    ),
+    _agent_management("list_operations", {}),
+    _agent_management("get_risk_exposure", {}),
+    _agent_management("get_risk_taxonomy", {}),
+    _agent_management("get_default_risk_taxonomy", {}),
+    _agent_management(
+        "get_risk_assessment",
+        {"platform_id": "discovered-platform", "agent_id": "discovered-agent"},
+    ),
+    _agent_management("get_settings", {}),
+    _agent_management("list_tags", {}),
+    _agent_management(
+        "update_agent_settings",
+        {
+            "platform_id": "discovered-platform",
+            "agent_id": "discovered-agent",
+            "expected_revision": "revision-from-read",
+        },
+        write=True,
+        destructive=True,
+    ),
+    _agent_management(
+        "setup_monitoring",
+        {"platform_id": "discovered-platform", "agent_id": "discovered-agent"},
+        write=True,
+        destructive=True,
+    ),
+    _agent_management(
+        "start_uptime_test",
+        {"platform_id": "discovered-platform", "agent_id": "discovered-agent"},
+        write=True,
+        destructive=True,
+    ),
+    _agent_management(
+        "start_enable_agent",
+        {"platform_id": "discovered-platform", "agent_id": "discovered-agent"},
+        write=True,
+        destructive=True,
+    ),
+    _agent_management(
+        "start_disable_agent",
+        {"platform_id": "discovered-platform", "agent_id": "discovered-agent"},
+        write=True,
+        destructive=True,
+    ),
+    _agent_management(
+        "get_operation_status",
+        {"platform_id": "discovered-platform", "operation_id": "returned-operation"},
+    ),
+    _agent_management(
+        "get_operation_result",
+        {"platform_id": "discovered-platform", "operation_id": "returned-operation"},
+    ),
+    _agent_management(
+        "abort_operation",
+        {"platform_id": "discovered-platform", "operation_id": "returned-operation"},
+        write=True,
+        destructive=True,
+    ),
+    _agent_management(
+        "evaluate_alerts",
+        {"scope": "all_writable_agents"},
+        write=True,
+        destructive=True,
+    ),
+    _agent_management(
+        "list_alert_configurations",
+        {"scope": {"level": "global"}},
+    ),
+    _agent_management(
+        "get_alert_configuration",
+        {"scope": {"level": "global"}, "configuration_id": "discovered-configuration"},
+    ),
+    _agent_management(
+        "list_applicable_alert_configurations",
+        {"platform_id": "discovered-platform", "agent_id": "discovered-agent"},
+    ),
+    _agent_management(
+        "create_alert_configuration",
+        {
+            "scope": {"level": "global"},
+            "name": "Requested alert",
+            "type": "metric",
+            "metric_id": "discovered-metric",
+            "policy": {"parameters": {"warning": 10}},
+        },
+        write=True,
+        destructive=False,
+    ),
+    _agent_management(
+        "update_alert_configuration",
+        {
+            "scope": {"level": "global"},
+            "configuration_id": "discovered-configuration",
+            "changes": {"name": "Requested name"},
+        },
+        write=True,
+        destructive=True,
+    ),
+    _agent_management(
+        "delete_alert_configuration",
+        {"scope": {"level": "global"}, "configuration_id": "discovered-configuration"},
+        write=True,
+        destructive=True,
+    ),
+    _agent_management("search_triggered_alerts", {}),
+    _agent_management(
+        "get_triggered_alert",
+        {"alert_id": "discovered-alert"},
+    ),
+    _agent_management(
+        "get_triggered_alert_history",
+        {"alert_id": "discovered-alert"},
+    ),
+    _agent_management(
+        "acknowledge_alert",
+        {"alert_id": "discovered-alert"},
+        write=True,
+        destructive=True,
+    ),
+    _agent_management(
+        "close_alert", {"alert_id": "discovered-alert"}, write=True, destructive=True
+    ),
+    _agent_management(
+        "update_risk_assessment",
+        {
+            "platform_id": "discovered-platform",
+            "agent_id": "discovered-agent",
+            "expected_revision": "revision-from-read",
+            "associated_risks": [],
+        },
+        write=True,
+        destructive=True,
+    ),
+    _agent_management(
+        "set_risk_assessment_signed_off",
+        {
+            "platform_id": "discovered-platform",
+            "agent_id": "discovered-agent",
+            "signed_off": False,
+        },
+        write=True,
+        destructive=True,
+    ),
+]
+
+OPERATIONS = {
+    op.operation_id: op
+    for op in _DEPLOYER_OPERATIONS + _GOVERN_OPERATIONS + _AGENT_MANAGEMENT_OPERATIONS
+}
 OPERATIONS = MappingProxyType(OPERATIONS)
 
 

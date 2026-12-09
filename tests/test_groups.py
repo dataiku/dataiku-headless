@@ -19,6 +19,7 @@ import json
 
 import pytest
 
+from dataiku_mcp.utils import directory
 from dataiku_mcp.tools import groups
 
 from tests.utils.fakes import FakeContext
@@ -136,3 +137,10 @@ def test_list_groups_propagates_basic_info_failure(monkeypatch):
 
     with pytest.raises(RuntimeError, match="basic info unavailable"):
         _load(groups.list_groups(FakeContext()))
+
+
+@pytest.fixture(autouse=True)
+def shared_directory_dependencies(monkeypatch):
+    # Mutation and listing tests exercise the same configured SDK fake.
+    monkeypatch.setattr(directory, "get_dss_client", lambda: groups.get_dss_client())
+    monkeypatch.setattr(directory, "require_admin", lambda: groups.require_admin())

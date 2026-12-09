@@ -21,6 +21,7 @@ from dataikuapi.dss.future import DSSFuture
 from dataikuapi.utils import DataikuException
 from pydantic import Field
 from requests import RequestException
+from requests.exceptions import SSLError
 
 from ...auth import get_dss_client
 from ...executors import run_blocking
@@ -200,6 +201,8 @@ async def _execute(deployer_type: DeployerType, operation) -> dict:
         )
         try:
             return operation(deployer)
+        except SSLError:
+            raise
         except (DataikuException, RequestException) as error:
             if isinstance(error, DataikuException) and any(
                 marker in str(error)
@@ -507,6 +510,8 @@ async def get_deployer_future_status(future_id: str) -> dict:
     def _run():
         try:
             state = DSSFuture(get_dss_client(), future_id).peek_state()
+        except SSLError:
+            raise
         except (DataikuException, RequestException):
             raise RuntimeError(
                 "Deployer future polling failed. Inspect deployment health and update history on this instance; do not resubmit the deployment."
@@ -545,6 +550,8 @@ async def run_deployer_test_queries(
             raw = deployer.get_deployment(deployment_id).run_test_queries(
                 endpoint_id=endpoint_id, test_queries=queries
             )
+        except SSLError:
+            raise
         except (DataikuException, RequestException):
             raise RuntimeError(
                 "API test execution could not be verified. Some queries may already have executed. Inspect the deployment's test results or application effects before retrying, especially functions or SQL with side effects. Raw errors are omitted."

@@ -35,7 +35,7 @@ from dataiku_mcp.utils.serialization import compact_json
 )
 async def search_operations(
     query: str = "",
-    domain: Literal["deployer", "govern"] | None = None,
+    domain: Literal["deployer", "govern", "agent-management"] | None = None,
     effect: Literal["read", "write"] | None = None,
 ) -> str:
     """Return all matching operation summaries for the selected instance."""

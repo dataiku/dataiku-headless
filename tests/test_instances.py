@@ -97,17 +97,10 @@ def test_instance_tools_report_configured_type(monkeypatch, instance_type):
     monkeypatch.setattr(instances, "get_govern_client", lambda: client)
     current = asyncio.run(instances.get_current_instance(FakeContext()))
     assert json.loads(current)["instance_type"] == instance_type
-    unsupported = instance_type == "agent-management"
-    assert client.info_calls == (0 if unsupported else 1)
+    assert client.info_calls == 1
     assert json.loads(current)["connection_status"] == (
-        "unsupported"
-        if unsupported
-        else "failed"
-        if instance_type == "govern"
-        else "connected"
+        "failed" if instance_type == "govern" else "connected"
     )
-    if unsupported:
-        assert "dataiku_version" not in json.loads(current)
     for response in (listing, switching, current):
         assert API_KEY not in response
         assert "api_key" not in response
@@ -201,6 +194,40 @@ def test_get_current_instance_never_returns_credentials(
     assert result["name"] == instance.name
     assert result["source"] == instance.source
     assert result["connection_status"] == ("connected" if connected else "failed")
+
+
+@pytest.mark.parametrize("credential", ["api_key", "api_ticket"])
+@pytest.mark.parametrize("failure_stage", ["construction", "inspection"])
+def test_agent_management_inspection_failure_preserves_error_text(
+    monkeypatch, credential, failure_stage
+):
+    secret = "do-not-expose-agent-management-credentials"
+    instance = replace(
+        _instance("primary"),
+        instance_type="agent-management",
+        api_key=secret if credential == "api_key" else None,
+        api_ticket=secret if credential == "api_ticket" else None,
+    )
+    monkeypatch.setattr(request, "get_pinned_instance", lambda: instance)
+
+    def fail():
+        raise ConnectionError("connection failed")
+
+    client = _FakeClient({})
+    client.get_instance_info = fail
+    monkeypatch.setattr(
+        instances,
+        "get_dss_client",
+        fail if failure_stage == "construction" else lambda: client,
+    )
+    response = asyncio.run(instances.get_current_instance(FakeContext()))
+    result = json.loads(response)
+    assert result["connection_status"] == "failed"
+    assert result["error"] == "connection failed"
+    assert "dataiku_version" not in result
+    assert secret not in response
+    assert "api_key" not in result
+    assert "api_ticket" not in result
 
 
 @pytest.mark.parametrize(
@@ -374,3 +401,20 @@ def test_connection_manager_cancellation_during_startup(
 
     asyncio.run(invoke())
     assert len(starts) == (2 if elicitation == "decline" else 1)
+
+
+@pytest.mark.parametrize(
+    "instance_type", ["design", "automation", "deployer", "agent-management"]
+)
+def test_tls_inspection_preserves_error_text(monkeypatch, instance_type):
+    instance = replace(_instance("primary"), instance_type=instance_type)
+    monkeypatch.setattr(request, "get_pinned_instance", lambda: instance)
+    error = SSLError("[SSL: CERTIFICATE_VERIFY_FAILED] certificate has expired")
+
+    def fail():
+        raise error
+
+    monkeypatch.setattr(instances, "get_dss_client", fail)
+    result = json.loads(asyncio.run(instances.get_current_instance(FakeContext())))
+    assert result["connection_status"] == "failed"
+    assert result["error"] == str(error)

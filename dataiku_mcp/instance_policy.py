@@ -19,7 +19,9 @@ from typing import get_args
 from .config.models import InstanceType
 
 # Instance types currently supported through DSSClient.
-SUPPORTED_DSS_INSTANCE_TYPES = frozenset({"design", "automation", "deployer"})
+SUPPORTED_DSS_INSTANCE_TYPES = frozenset(
+    {"design", "automation", "deployer", "agent-management"}
+)
 
 # These are @mcp.tool metadata policies. V1 tools expose individual actions;
 # project authoring still routes through Cobuild and its fixed direct exceptions.
@@ -27,7 +29,9 @@ PROJECT_READ_POLICY = {"allowed_instance_types": ["design", "automation"]}
 PROJECT_EXECUTION_POLICY = {"allowed_instance_types": ["design", "automation"]}
 ADMIN_POLICY = {"allowed_instance_types": ["design", "automation"]}
 PROJECT_EDIT_POLICY = {"allowed_instance_types": ["design"]}
-API_OPERATIONS_POLICY = {"allowed_instance_types": ["deployer", "govern"]}
+API_OPERATIONS_POLICY = {
+    "allowed_instance_types": ["deployer", "govern", "agent-management"]
+}
 INSTANCE_MANAGEMENT_POLICY = {"allowed_instance_types": list(get_args(InstanceType))}
 
 

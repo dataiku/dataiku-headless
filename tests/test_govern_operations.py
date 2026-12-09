@@ -1021,3 +1021,28 @@ def test_runtime_blueprint_version_read_carries_a_warning(monkeypatch):
     assert set(paths) == {"/blueprint/bp.test/version/bv.v1"}
     assert result["read"] == "runtime"
     assert "visibility conditions are omitted" in result["warning"]
+
+
+@pytest.mark.parametrize("failure_stage", ["construction", "verification", "request"])
+def test_tls_errors_propagate_unchanged(monkeypatch, failure_stage):
+    from requests.exceptions import SSLError
+
+    error = SSLError("[SSL: CERTIFICATE_VERIFY_FAILED] certificate has expired")
+
+    def fail(*args):
+        raise error
+
+    client = SimpleNamespace(get_auth_info=fail)
+    monkeypatch.setattr(
+        govern,
+        "get_govern_client",
+        fail if failure_stage == "construction" else lambda: client,
+    )
+    monkeypatch.setattr(
+        govern,
+        "verified_govern_info",
+        fail if failure_stage == "verification" else lambda client: {},
+    )
+    with pytest.raises(SSLError) as caught:
+        asyncio.run(govern._execute(lambda client: client.get_auth_info(), write=True))
+    assert caught.value is error

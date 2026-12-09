@@ -1,11 +1,11 @@
 ---
 name: operations
-description: Discover and execute Deployer and Govern operations with typed arguments, node policy and transport checks.
+description: Discover and execute Deployer, Govern and Agent Management operations with typed arguments, node policy and transport checks.
 ---
 
 # Shared operation interface
 
-Deployer and Govern profiles use four fixed MCP tools: search_operations,
+Deployer, Govern and Agent Management profiles use four fixed MCP tools: search_operations,
 describe_operation, run_read_operation and run_write_operation. Product actions
 are operation IDs, not individually registered MCP tools. The catalog stays stable
 across instance switches. Other profile types cannot use these tools.
@@ -14,7 +14,7 @@ across instance switches. Other profile types cannot use these tools.
 
 1. Select the intended profile using list_instances, get_current_instance and
    switch_instance. A configured node type is policy, not live feature detection.
-2. Search by query, domain (deployer, govern), and effect.
+2. Search by query, domain (deployer, govern, agent-management), and effect.
    Search filters by selected type and returns all matching summaries in catalog
    declaration order, without pagination. Narrow the query or filters when useful.
    All four v2 tools require a selected profile; search and describe inspect the
@@ -45,6 +45,7 @@ missing feature from a single 404 or probe with writes.
 
 ## Coverage
 
+- [Agent Management](./agent-management.md): choose a task guide for inventory, monitoring, alerts, risk or remote activation.
 - [Deployer](./deployer.md): public SDK operations for Project/API Deployer,
   including deployment future polling and API endpoint test execution. Select a Deployer profile even when it
   shares a URL with a Design or Automation node.

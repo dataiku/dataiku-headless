@@ -23,13 +23,17 @@ from ..instance_policy import ADMIN_POLICY
 from ..server import mcp
 from ..auth import get_dss_client, require_admin
 from ..executors import run_blocking
-from .utils.identity_sources import IdentitySourceType
-from dataiku_mcp.utils.serialization import columnar, compact_json
+from ..utils.identity_sources import IdentitySourceType
+from ..utils import directory
+from ..utils.directory import (
+    _USER_FIELDS,
+    _sanitize_user,
+    _validate_group_names,
+    _require_existing_groups,
+)
+from dataiku_mcp.utils.serialization import compact_json
 from dataiku_mcp.utils.validation import (
     require_non_empty_string as _require_non_empty_string,
-    require_non_empty_strings as _require_non_empty_strings,
-    require_non_negative_int as _require_non_negative_int,
-    require_positive_int as _require_positive_int,
 )
 
 Profile = Annotated[
@@ -39,34 +43,6 @@ Password = Annotated[
     str | None, Field(description="Required for LOCAL users, rejected for others.")
 ]
 Offset = Annotated[int, Field(description="Zero-based offset into the matches.")]
-
-_BASIC_USER_FIELDS = {
-    "login": "login",
-    "display_name": "displayName",
-    "groups": "groups",
-    "enabled": "enabled",
-}
-_USER_FIELDS = {
-    **_BASIC_USER_FIELDS,
-    "email": "email",
-    "source_type": "sourceType",
-    "profile": "userProfile",
-}
-_ACTIVITY_FIELDS = {
-    "last_successful_login": "lastSuccessfulLogin",
-    "last_failed_login": "lastFailedLogin",
-    "last_session_activity": "lastSessionActivity",
-}
-
-
-def _sanitize_user(raw_user: dict, fields: dict[str, str]) -> dict:
-    return {field: raw_user.get(raw_field) for field, raw_field in fields.items()}
-
-
-def _validate_group_names(groups: list[str] | None) -> list[str] | None:
-    if groups is None:
-        return None
-    return _require_non_empty_strings(groups, "groups")
 
 
 async def _require_licensed_user_profile(profile: str) -> None:
@@ -85,27 +61,6 @@ async def _require_licensed_user_profile(profile: str) -> None:
             raise ValueError(
                 f"'profile' must be one of the current Dataiku licensed profile types: "
                 f"{', '.join(profiles)}"
-            )
-
-    await run_blocking(_run)
-
-
-async def _require_existing_groups(groups: list[str]) -> None:
-    """Check that every supplied group exists on the Dataiku instance.
-
-    Uses the basic group-information listing available to non-administrators.
-    """
-    if not groups:
-        return
-
-    def _run():
-        existing_groups = {
-            group.get_raw()["name"] for group in get_dss_client().list_groups_info()
-        }
-        missing_groups = [group for group in groups if group not in existing_groups]
-        if missing_groups:
-            raise ValueError(
-                f"The following groups do not exist: {', '.join(missing_groups)}"
             )
 
     await run_blocking(_run)
@@ -137,90 +92,15 @@ async def list_users(
     ] = False,
 ) -> str:
     """Find users and exact logins, with optional activity timestamps for admins."""
-    search = search.strip()
-    groups = _validate_group_names(groups)
-    offset = _require_non_negative_int(offset, "offset")
-    limit = min(_require_positive_int(limit, "limit"), 100)
-    if groups:
-        await _require_existing_groups(groups)
-
-    try:
-        await require_admin()
-    except PermissionError:
-        if include_activity:
-            raise PermissionError(
-                "Dataiku administrator access is required to include user activity."
-            ) from None
-        fields = _BASIC_USER_FIELDS
-        raw_users = await run_blocking(
-            lambda: [user.get_raw() for user in get_dss_client().list_users_info()]
-        )
-    else:
-        fields = _USER_FIELDS
-        client = await run_blocking(get_dss_client)
-        raw_users = await run_blocking(client.list_users)
-
     await ctx.info("Listing Dataiku users...")
-    users = [_sanitize_user(raw_user, fields) for raw_user in raw_users]
-    total_users = len(users)
-
-    if search:
-        query = search.casefold()
-        users = [
-            user
-            for user in users
-            if any(
-                query in str(user.get(field) or "").casefold()
-                for field in ("login", "display_name", "email")
-            )
-        ]
-
-    if groups:
-        requested_groups = set(groups)
-        users = [
-            user
-            for user in users
-            if requested_groups.intersection(user.get("groups") or [])
-        ]
-
-    users.sort(
-        key=lambda user: (
-            str(user["login"]).casefold(),
-            str(user["login"]),
-        )
-    )
-    matched_users = len(users)
-    page = users[offset : offset + limit]
-    if include_activity:
-        fields = {**fields, **_ACTIVITY_FIELDS}
-        if page:
-            raw_activity = await run_blocking(
-                lambda: [
-                    activity.get_raw() for activity in client.list_users_activity()
-                ]
-            )
-            activity_by_login = {
-                activity["login"]: activity for activity in raw_activity
-            }
-            for user in page:
-                user.update(
-                    _sanitize_user(
-                        activity_by_login.get(user["login"], {}), _ACTIVITY_FIELDS
-                    )
-                )
-    returned_users = len(page)
-    next_offset = (
-        offset + returned_users if offset + returned_users < matched_users else None
-    )
-
     return compact_json(
-        {
-            "total_users": total_users,
-            "matched_users": matched_users,
-            "returned_users": returned_users,
-            "next_offset": next_offset,
-            "users": columnar(page, list(fields)),
-        }
+        await directory.list_users(
+            search=search,
+            groups=groups,
+            offset=offset,
+            limit=limit,
+            include_activity=include_activity,
+        )
     )
 
 
