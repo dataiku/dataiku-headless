@@ -75,10 +75,10 @@ connection or project setup.
 | Salesforce Agentforce | `Agentforce` | `Salesforce` |
 | Snowflake Agents | `Snowflake` | `SnowflakeAgents` |
 
-`list_connections` returns a `connections` object with columnar names, types and
-categories. An unknown type with no matches also returns a `warning`. Unfiltered
-discovery covers the known connection types; query other types explicitly. Use
-`connection_category` on its own to explore a [connection family](../connections/connection-types.md).
+`list_connections` returns each connection's name, type, and category. Without a
+filter, Headless checks each known type separately. Query other types by their
+exact ID. Use `connection_category` on its own to explore a
+[connection family](../connections/connection-types.md).
 OpenTelemetry Receivers accept pushed telemetry without a provider scan.
 
 For existing settings, read `get_platform_settings`, retain `fetchedRevision`,
@@ -109,14 +109,12 @@ To add `production` to inspected tags `["support"]`, use
 }
 ```
 
-Read back the tags to verify the edit. For ownership or access changes, resolve
-the user or group with `list_users` or `list_groups`. Both return columnar records,
-counts and `next_offset`; use `search` to narrow results and `offset` to continue.
-Users default to 20 results (maximum 100); groups default to 5 (maximum 10).
-Administrators receive additional fields and can request user activity with
-`include_activity` or group permissions with `include_permissions`. Non-admins
-receive basic identities and cannot use admin-only options. Preserve unrelated rights when replacing the full explicit
-`permissions` list.
+Read back the tags to verify the edit. For ownership or access changes, find the
+exact login or group name with `list_users` or `list_groups`. Use `search` to
+narrow the results. For another page, pass the returned `next_offset` as
+`offset`. Administrators can request user activity with `include_activity`
+or group permissions with `include_permissions`. Preserve unrelated rights when
+replacing the full `permissions` list.
 
 If a platform or agent settings update fails, re-read the settings and compare the
 requested fields and `fetchedRevision` with the inspected values. The error may

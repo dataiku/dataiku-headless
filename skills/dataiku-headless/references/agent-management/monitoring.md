@@ -25,10 +25,8 @@ actively invoke an endpoint and measure that interaction, not overall answer qua
 4. Call `get_available_metric_ids` for that agent selection. The response describes
    supported queries for the selection, not the presence of stored observations.
 5. Query the relevant stored values as described below.
-6. If the exposed status and results do not explain the failure, direct the user
-   to the agent or platform **Activity > Logs** page. These are collection
-   diagnostics, separate from the remote interaction data being collected. This
-   MCP interface does not return raw diagnostic logs or the SDK's full agent status.
+6. If the task status and result leave the cause unclear, direct the user to
+   **Activity > Logs** on the agent or platform for collection diagnostics.
 
 Distinguish unsupported metrics, missing observations, failed collection and a
 measured breach. Missing data is not zero activity or proof of health; collection
