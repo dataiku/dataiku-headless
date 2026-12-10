@@ -1,5 +1,9 @@
 # Streamable HTTP deployment
 
+> [!WARNING]
+> Deploying the Dataiku Headless MCP server over Streamable HTTP is not officially
+> supported by Dataiku.
+
 Streamable HTTP runs Dataiku Headless as a centrally managed service, rather than
 as a local process on each user's computer. An infrastructure administrator deploys
 the MCP server on a host that users can reach, exposes it through HTTPS, and gives
