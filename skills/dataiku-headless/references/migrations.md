@@ -26,7 +26,7 @@ The purpose of this phase is to inspect the project to be migrated (i.e. the `so
     * List of the input data sources.
     * Explain the role of each source in accomplishing the Business Intent.
   - Dataiku Migration Plan (discover and read the needed Dataiku guides, starting with `../SKILL.md`):
-    * Translate the source bundle logic into a plan for a Dataiku Flow. The migrated flow must use only visual recipe families unless the user explicitly requests a code-based transformation. Do not choose a Code recipe because it seems easier, faster, more reliable, or more expressive. If the user did not explicitly ask for code, keep searching for a visual-recipe implementation.
+    * Plan the Dataiku Flow around source business logic, expected outputs, and required constraints. Let Cobuild choose implementation details unless the user or a verified constraint requires them (`./cobuild.md`). Migrations require visual recipes unless the user explicitly requests code; convenience or difficulty is not an exception (see Visual-only rule).
     * The migrated Dataiku Flow **must** start from the same input datasets as the source bundle; it is forbidden to upload locally derived substitutes for source inputs, and must not upload any cleaned, filtered, joined, aggregated, ranked, summarized, or final-result table as if it were a source dataset.
     * The requested final output dataset must be produced in Dataiku from those migrated source datasets through one or more Dataiku recipes; uploading a precomputed final output dataset is not a valid migration.
     * Time semantics: source now-functions remain `now()` in delivery; use a temporary as-of pin for historical parity, then restore and re-verify live behavior.

@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import threading
 import uuid
 from copy import copy
@@ -33,7 +34,7 @@ from fastmcp import Context
 from pydantic import Field
 
 from ..instance_policy import PROJECT_EDIT_POLICY
-from ..auth import get_dss_client
+from ..auth import get_dataiku_version, get_dss_client
 from ..config import request
 from ..executors import run_blocking, run_cobuild_blocking
 from ..server import DSS_INDEPENDENT_TOOL_TAG, mcp
@@ -73,6 +74,33 @@ class _Conversation:
 
 
 _conversations: dict[str, _Conversation] = {}
+
+
+def _require_plan_support(client) -> None:
+    # Older Dataiku servers may ignore conversationMode instead of rejecting PLAN.
+    version = get_dataiku_version(client)
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:[-+].+)?", version)
+    requirement = (
+        "Native Cobuild plans require Dataiku 14.7.5+ on the 14.7 line, "
+        "15.0.2+ on the 15.0 line, or 15.1+."
+    )
+    if match is None:
+        raise ValueError(
+            "Cannot verify native Cobuild plan support because the Dataiku version "
+            f"is unavailable or unrecognized. {requirement} "
+            "No plan operation was sent. BUILD mode remains available."
+        )
+    major, minor, patch = map(int, match.groups())
+    supported = (
+        (major == 14 and (minor, patch) >= (7, 5))
+        or (major == 15 and (minor, patch) >= (0, 2))
+        or major > 15
+    )
+    if not supported:
+        raise ValueError(
+            f"Dataiku {version} does not support native Cobuild plans. {requirement} "
+            "No plan operation was sent. BUILD mode remains available."
+        )
 
 
 def _project_url(entry: _Conversation) -> str:
@@ -117,7 +145,7 @@ def _plan_status(item: CobuildPlan | CobuildPlanMilestone) -> str:
     try:
         return item.status.value
     except ValueError:
-        # A newer DSS status must not discard the result of a completed turn.
+        # A newer Dataiku status must not discard the result of a completed turn.
         return "UNKNOWN"
 
 
@@ -436,9 +464,12 @@ async def send_cobuild_message(
         list[str] | None, Field(description="Skill names from list_cobuild_skills.")
     ] = None,
     intelligence_level: IntelligenceLevel | None = None,
-    conversation_mode: ConversationMode = "BUILD",
+    conversation_mode: Annotated[
+        ConversationMode,
+        Field(description="BUILD by default; PLAN drafts without editing assets."),
+    ] = "BUILD",
 ) -> str:
-    """Ask Cobuild to inspect a project, or to build or change assets."""
+    """Ask Cobuild to inspect or build, or draft a plan for complex work."""
     conversation_id = _require_non_empty_string(conversation_id, "conversation_id")
     project_key = _require_non_empty_string(project_key, "project_key")
     message = _require_non_empty_string(message, "message")
@@ -456,6 +487,8 @@ async def send_cobuild_message(
 
     def call():
         entry.sdk_conversation.client = get_dss_client(entry.client_application)
+        if conversation_mode == "PLAN":
+            _require_plan_support(entry.sdk_conversation.client)
         return entry.sdk_conversation.send_message(
             message,
             allow_edit_project=allow_edit_project,
@@ -518,6 +551,7 @@ async def approve_cobuild_plan(
 
     def call():
         entry.sdk_conversation.client = get_dss_client(entry.client_application)
+        _require_plan_support(entry.sdk_conversation.client)
         return entry.sdk_conversation.approve_plan(
             allow_edit_project=allow_edit_project,
             allow_edit_managed_folder_contents=folder_ids,
@@ -549,6 +583,7 @@ async def detach_cobuild_plan(conversation_id: str, project_key: ProjectKey) -> 
 
     def call():
         entry.sdk_conversation.client = get_dss_client(entry.client_application)
+        _require_plan_support(entry.sdk_conversation.client)
         entry.sdk_conversation.detach_plan()
 
     turn = _start_turn(conversation_id, entry, check, call)

@@ -153,6 +153,13 @@ class Conversation:
 class Client:
     def __init__(self, conversation=None):
         self.conversation = conversation or Conversation()
+        self.version = "15.3.0"
+        self.version_calls = 0
+
+    def get_instance_info(self):
+        assert threading.current_thread() is not threading.main_thread()
+        self.version_calls += 1
+        return SimpleNamespace(raw={"dssVersion": self.version})
 
     def get_project(self, _project_key):
         return SimpleNamespace(new_cobuild_conversation=lambda: self.conversation)
@@ -310,6 +317,143 @@ def plan_response(status, title, *, milestone_status="NOT_STARTED"):
             },
         }
     )
+
+
+@pytest.mark.parametrize(
+    "version,supported",
+    [
+        ("14.7.2", False),
+        ("14.7.4", False),
+        ("14.7.5", True),
+        ("14.7.8", True),
+        ("15.0.0", False),
+        ("15.0.1", False),
+        ("15.0.2", True),
+        ("15.1.0", True),
+        ("15.3.0", True),
+        ("15.3.0-beta7", True),
+        ("16.0.0", True),
+        ("", False),
+        ("development", False),
+    ],
+)
+def test_plan_support_uses_server_release_line_without_build_fallback(
+    environment, version, supported
+):
+    client, _ = environment
+    client.version = version
+    client.conversation.next_send = plan_response("DRAFT", "Proposed flow")
+
+    async def scenario():
+        await start()
+        result = await send(conversation_mode="PLAN")
+        assert client.version_calls == 1
+        if supported:
+            assert result["plan"]["status"] == "DRAFT"
+            assert client.conversation.conversation_modes == [
+                CobuildConversationMode.PLAN
+            ]
+        else:
+            assert result["status"] == "failed"
+            assert "No plan operation was sent" in result["message"]
+            assert await poll(result["turn_id"]) == result
+            assert client.conversation.send_calls == []
+            # A separately authorized ordinary BUILD call is still available.
+            assert (await send(allow_edit_project=True))["status"] == "completed"
+            assert client.version_calls == 1
+            assert client.conversation.conversation_modes == [
+                CobuildConversationMode.BUILD
+            ]
+
+    run(scenario())
+
+
+def test_unreadable_version_blocks_plan_but_not_ordinary_build(
+    environment, monkeypatch
+):
+    client, _ = environment
+
+    def unavailable():
+        raise PermissionError("sensitive backend details")
+
+    monkeypatch.setattr(client, "get_instance_info", unavailable)
+
+    async def scenario():
+        await start()
+        failed = await send(conversation_mode="PLAN")
+        assert failed["status"] == "failed"
+        assert "Cannot verify" in failed["message"]
+        assert "sensitive" not in failed["message"]
+        assert client.conversation.send_calls == []
+        assert (await send(allow_edit_project=True))["status"] == "completed"
+
+    run(scenario())
+
+
+def test_plan_api_error_is_retained_without_retrying_in_build_mode(environment):
+    client, _ = environment
+    client.conversation.error = RuntimeError("Plan mode unavailable")
+
+    async def scenario():
+        await start()
+        result = await send(conversation_mode="PLAN")
+        assert result["status"] == "failed"
+        assert await poll(result["turn_id"]) == result
+
+    run(scenario())
+    assert client.conversation.send_calls == [("do work", False)]
+    assert client.conversation.conversation_modes == [CobuildConversationMode.PLAN]
+
+
+@pytest.mark.parametrize("operation", ["approve", "detach"])
+def test_plan_lifecycle_checks_server_support_before_sending(environment, operation):
+    client, _ = environment
+    client.conversation.next_send = plan_response("DRAFT", "Proposed flow")
+
+    async def scenario():
+        await start()
+        draft = await send(conversation_mode="PLAN")
+        client.version = "15.0.1"
+        if operation == "approve":
+            result = json.loads(
+                await cobuild.approve_cobuild_plan(
+                    "conversation-1",
+                    "PROJECT",
+                    draft["turn_id"],
+                    allow_edit_project=True,
+                )
+            )
+        else:
+            result = json.loads(
+                await cobuild.detach_cobuild_plan("conversation-1", "PROJECT")
+            )
+        assert result["status"] == "failed"
+        assert "does not support" in result["message"]
+        assert await poll(result["turn_id"]) == result
+
+    run(scenario())
+    assert client.conversation.approve_calls == []
+    assert client.conversation.detach_calls == 0
+
+
+@pytest.mark.parametrize(
+    "grants",
+    [
+        {"allow_edit_project": True},
+        {"allow_edit_managed_folder_contents": ["folder-1"]},
+    ],
+)
+def test_plan_rejects_edit_grants_before_contacting_dss(environment, grants):
+    client, _ = environment
+
+    async def scenario():
+        await start()
+        with pytest.raises(ValueError, match="require BUILD mode"):
+            await send(conversation_mode="PLAN", **grants)
+
+    run(scenario())
+    assert client.version_calls == 0
+    assert client.conversation.send_calls == []
 
 
 def test_review_latest_draft_and_recover_approval_before_detaching(

@@ -54,7 +54,7 @@ Your work lives in Dataiku, where you can review and continue it.
 - **Monitor:** review pipeline runs, agent evaluation results, and API service
   health, and test deployed API endpoints.
 - **Manage and customize your Dataiku environment:** inspect connections, organize projects, manage
-  code environments, develop plugins, and manage users.
+  code environments, inspect global tags, develop plugins, and manage users.
 
 Build in a Dataiku Design environment, then publish and deploy to configured
 production environments (Automation nodes and API infrastructures) through the  Deployer. Headless lets you work across
@@ -88,13 +88,15 @@ predictions for new patients:
 
 Dataiku Headless connects your AI assistant to Dataiku through MCP and provides
 skills that guide the assistant through inspection, building, and verification.
-Cobuild handles changes to project logic and can edit files in authorized managed
-folders. You can return to an ongoing Cobuild conversation, answer its questions,
-and review the resulting project. Select a DSS Agent Skill or intelligence level
-when sending a Cobuild request that needs one. In Plan mode, Headless reviews,
-revises, and approves Cobuild’s plan within the user's existing authorization,
-involving the user when their judgment or additional permission is needed, or
-when they asked to review the plan before execution.
+Cobuild handles changes to project logic. You can return to an ongoing Cobuild
+conversation, answer its questions, and review the resulting project. Select a
+Dataiku Agent Skill or intelligence level when sending a Cobuild request that needs one. Describe the intended outcome and
+required constraints; Cobuild chooses the Dataiku implementation. BUILD is the
+default. For complex or uncertain work, optional Plan mode lets Headless review,
+revise, and approve Cobuild's plan within the user's existing authorization.
+User-requested reviews and calling-workflow approval gates still apply. Native
+plans require Dataiku 14.7.5+ on the 14.7 line, 15.0.2+ on the 15.0 line, or 15.1+;
+older instances can still use ordinary BUILD conversations.
 
 For detailed workflows, see the [agent skill guide](skills/dataiku-headless/SKILL.md).
 
