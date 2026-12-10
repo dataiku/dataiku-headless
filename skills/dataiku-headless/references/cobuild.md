@@ -69,8 +69,6 @@ Without native support, keep a local plan and consult Cobuild through BUILD with
 3. Poll approval turns as usual and verify saved assets directly. Returned plans show the latest milestone states emitted during that turn; unrecognized statuses appear as `UNKNOWN`.
 4. Use `detach_cobuild_plan` to discard a draft or detach an active plan before planning again. Detachment returns to BUILD without removing saved assets. For design consultation only, detach the draft and execute separately verified units.
 
-Calling workflows, including migrations, retain their review gates, output contracts, and verification checkpoints. Planning needs an existing project and relevant inputs; create or upload them only when that workflow authorizes setup.
-
 ## Prompt Guidance
 
 Treat Cobuild as the Dataiku implementation expert. Convey intent and evidence, then verify results independently.

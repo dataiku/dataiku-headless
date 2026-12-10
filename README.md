@@ -89,14 +89,7 @@ predictions for new patients:
 Dataiku Headless connects your AI assistant to Dataiku through MCP and provides
 skills that guide the assistant through inspection, building, and verification.
 Cobuild handles changes to project logic. You can return to an ongoing Cobuild
-conversation, answer its questions, and review the resulting project. Select a
-Dataiku Agent Skill or intelligence level when sending a Cobuild request that needs one. Describe the intended outcome and
-required constraints; Cobuild chooses the Dataiku implementation. BUILD is the
-default. For complex or uncertain work, optional Plan mode lets Headless review,
-revise, and approve Cobuild's plan within the user's existing authorization.
-User-requested reviews and calling-workflow approval gates still apply. Native
-plans require Dataiku 14.7.5+ on the 14.7 line, 15.0.2+ on the 15.0 line, or 15.1+;
-older instances can still use ordinary BUILD conversations.
+conversation, answer its questions, and review the resulting project.
 
 For detailed workflows, see the [agent skill guide](skills/dataiku-headless/SKILL.md).
 
