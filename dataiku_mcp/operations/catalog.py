@@ -933,7 +933,7 @@ def _agent_management(name, example, *, write=False, destructive=False):
         allowed_instance_types=("agent-management",),
         arguments=arguments_for(handler),
         handler=handler,
-        requirements="Requires SDK 15.3+ and compatible Agent Management permissions; supports stdio and delegated HTTP.",
+        requirements="Requires SDK 15.3+ and compatible Agent Management permissions; supports stdio and ID-token-authenticated HTTP.",
         response_contract=response_contract,
         example=example,
         destructive=destructive,

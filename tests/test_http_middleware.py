@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The HTTP middleware exchanges a DSS token only for DSS-backed tools."""
+"""The HTTP middleware forwards a DSS token only for DSS-backed tools."""
 
 import asyncio
 from types import SimpleNamespace
@@ -71,11 +71,6 @@ def _call_middleware(
         lambda token: events.append(("reset_identity", token)),
     )
     monkeypatch.setattr(
-        server,
-        "exchange_http_token",
-        lambda token: _exchange(events, token),
-    )
-    monkeypatch.setattr(
         request,
         "bind_http_dss_token",
         lambda token: events.append(("set_dss", token)) or "dss",
@@ -127,11 +122,6 @@ def _call_middleware(
     return events
 
 
-async def _exchange(events, token):
-    events.append(("exchange", token))
-    return "dss-token"
-
-
 @pytest.mark.parametrize(
     "claims",
     [
@@ -153,9 +143,6 @@ def test_http_invalid_identity_claims_fail_before_request_setup(monkeypatch, cla
     monkeypatch.setattr(server, "get_access_token", lambda: access_token)
     monkeypatch.setattr(
         request, "pin_current_instance", lambda: events.append(("pin",))
-    )
-    monkeypatch.setattr(
-        server, "exchange_http_token", lambda _: events.append(("exchange",))
     )
 
     async def call_next(_context):
@@ -187,26 +174,24 @@ def test_dss_independent_tools_are_tagged():
     }
 
 
-def test_http_local_only_tool_skips_dss_token_exchange(monkeypatch):
+def test_http_local_only_tool_skips_dss_token_binding(monkeypatch):
     events = _call_middleware(
         monkeypatch,
         "switch_instance",
         tool_tags={server.DSS_INDEPENDENT_TOOL_TAG},
     )
 
-    assert ("exchange", "mcp-token") not in events
-    assert ("set_dss", "dss-token") not in events
+    assert ("set_dss", "mcp-token") not in events
     assert events[-2:] == [
         ("reset_instance", "instance"),
         ("reset_identity", "identity"),
     ]
 
 
-def test_http_dss_tool_exchanges_and_resets_its_dss_token(monkeypatch):
+def test_http_dss_tool_forwards_and_resets_its_dss_token(monkeypatch):
     events = _call_middleware(monkeypatch, "list_projects")
 
-    assert ("exchange", "mcp-token") in events
-    assert ("set_dss", "dss-token") in events
+    assert ("set_dss", "mcp-token") in events
     assert events[-3:] == [
         ("reset_dss", "dss"),
         ("reset_instance", "instance"),
@@ -214,15 +199,14 @@ def test_http_dss_tool_exchanges_and_resets_its_dss_token(monkeypatch):
     ]
 
 
-def test_http_current_instance_exchanges_a_dss_token(monkeypatch):
+def test_http_current_instance_forwards_a_dss_token(monkeypatch):
     events = _call_middleware(monkeypatch, "get_current_instance")
 
-    assert ("exchange", "mcp-token") in events
-    assert ("set_dss", "dss-token") in events
+    assert ("set_dss", "mcp-token") in events
 
 
 @pytest.mark.parametrize("include_fastmcp_context", [True, False])
-def test_http_unknown_tool_fails_without_token_exchange(
+def test_http_unknown_tool_fails_without_token_binding(
     monkeypatch, include_fastmcp_context
 ):
     events = _call_middleware(
@@ -232,7 +216,6 @@ def test_http_unknown_tool_fails_without_token_exchange(
         include_fastmcp_context=include_fastmcp_context,
         expected_error=(NotFoundError, "Unknown tool"),
     )
-    assert ("exchange", "mcp-token") not in events
     assert ("tool",) not in events
     assert events[-2:] == [
         ("reset_instance", "instance"),
@@ -241,11 +224,10 @@ def test_http_unknown_tool_fails_without_token_exchange(
 
 
 @pytest.mark.parametrize("instance_type", ["govern"])
-def test_http_unsupported_current_instance_skips_exchange(monkeypatch, instance_type):
+def test_http_unsupported_current_instance_skips_binding(monkeypatch, instance_type):
     events = _call_middleware(
         monkeypatch, "get_current_instance", instance_type=instance_type
     )
-    assert ("exchange", "mcp-token") not in events
     assert ("tool",) in events
 
 
@@ -256,7 +238,7 @@ def test_http_unsupported_current_instance_skips_exchange(monkeypatch, instance_
         ("list_cobuild_conversations", {server.DSS_INDEPENDENT_TOOL_TAG}),
     ],
 )
-def test_http_policy_rejection_precedes_exchange_and_handler(
+def test_http_policy_rejection_precedes_binding_and_handler(
     monkeypatch, tool_name, tool_tags
 ):
     events = _call_middleware(
@@ -267,7 +249,6 @@ def test_http_policy_rejection_precedes_exchange_and_handler(
         tool_meta=PROJECT_EDIT_POLICY,
         expected_error=(ValueError, "automation.*Allowed types.*switch_instance"),
     )
-    assert ("exchange", "mcp-token") not in events
     assert ("tool",) not in events
     assert events[-2:] == [
         ("reset_instance", "instance"),
@@ -310,8 +291,8 @@ def test_http_identity_is_reset_when_instance_pinning_fails(monkeypatch):
     assert events == [("reset_identity", "identity")]
 
 
-def test_http_deployer_status_exchanges_token(monkeypatch):
+def test_http_deployer_status_forwards_token(monkeypatch):
     events = _call_middleware(
         monkeypatch, "get_current_instance", instance_type="deployer"
     )
-    assert ("exchange", "mcp-token") in events
+    assert ("set_dss", "mcp-token") in events

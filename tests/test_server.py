@@ -15,15 +15,16 @@
 """Runtime tests for MCP server startup."""
 
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 import dataiku_mcp
 import dataiku_mcp.server as server
 from dataiku_mcp.config import http, stdio
 from dataiku_mcp.config.models import (
-    EntraAuthConfig,
-    GenericOIDCAuthConfig,
-    GenericOIDCDelegationConfig,
-    GenericOIDCInteractiveLoginConfig,
+    HTTPAuthConfig,
+    OIDCInteractiveLoginConfig,
     HTTPServerConfig,
 )
 
@@ -38,18 +39,11 @@ def _server_settings():
 
 
 def _generic_auth_settings(interactive_login=None):
-    return GenericOIDCAuthConfig(
-        provider="generic_oidc",
+    return HTTPAuthConfig(
         issuer="https://idp.example",
         jwks_uri="https://idp.example/jwks",
         required_audience="dataiku-mcp",
-        required_scope="mcp.access",
         interactive_login=interactive_login,
-        delegation=GenericOIDCDelegationConfig(
-            token_endpoint="https://idp.example/token",
-            client_id="exchange-client",
-            client_secret="exchange-secret",
-        ),
     )
 
 
@@ -112,207 +106,68 @@ def test_run_http_server_uses_streamable_http(monkeypatch):
     assert stdio_initializations == []
 
 
-def test_http_auth_uses_direct_token_verifier_without_interactive_login(monkeypatch):
-    calls = []
-    verifier = object()
-    monkeypatch.setattr(
-        http,
-        "get_auth_settings",
-        _generic_auth_settings,
-    )
-    monkeypatch.setattr(
-        http,
-        "get_server_settings",
-        lambda: calls.append("server settings must not be loaded"),
-    )
-    monkeypatch.setattr(server, "JWTVerifier", lambda **kwargs: verifier)
-    monkeypatch.setattr(
-        server,
-        "OIDCProxy",
-        lambda **kwargs: calls.append("OIDC proxy must not be created"),
-    )
-    monkeypatch.setattr(
-        server,
-        "AzureProvider",
-        lambda **kwargs: calls.append("Azure provider must not be created"),
-    )
-    monkeypatch.setattr(
-        server,
-        "MultiAuth",
-        lambda **kwargs: calls.append("MultiAuth must not be created"),
-    )
-
-    assert server._http_auth() is verifier
-    assert calls == []
-
-
-def test_http_auth_uses_entra_direct_token_verifier_without_interactive_login(
-    monkeypatch,
+@pytest.mark.parametrize(
+    "issuer,jwks_uri",
+    [
+        ("https://accounts.google.com", "https://www.googleapis.com/oauth2/v3/certs"),
+        (
+            "https://login.microsoftonline.com/tenant/v2.0",
+            "https://login.microsoftonline.com/tenant/discovery/v2.0/keys",
+        ),
+        ("https://org.okta.com", "https://org.okta.com/oauth2/v1/keys"),
+        (
+            "https://auth.example/realms/headless",
+            "https://auth.example/realms/headless/protocol/openid-connect/certs",
+        ),
+    ],
+)
+@pytest.mark.parametrize("interactive", [False, True])
+def test_http_auth_validates_id_tokens_and_optionally_proxies_login(
+    monkeypatch, interactive, issuer, jwks_uri
 ):
-    calls = {}
-    verifier = object()
-    monkeypatch.setattr(
-        http,
-        "get_auth_settings",
-        lambda: EntraAuthConfig(
-            provider="entra",
-            tenant_id="tenant-id",
-            client_id="mcp-client",
-            client_secret="mcp-secret",
-            required_scope="mcp.access",
-        ),
+    settings = _generic_auth_settings(
+        OIDCInteractiveLoginConfig(client_id="dataiku-mcp", client_secret="secret")
+        if interactive
+        else None
     )
-    monkeypatch.setattr(
-        http,
-        "get_server_settings",
-        lambda: calls.update(server="server settings must not be loaded"),
-    )
-    monkeypatch.setattr(
-        server,
-        "JWTVerifier",
-        lambda **kwargs: calls.update(verifier=kwargs) or verifier,
-    )
-    monkeypatch.setattr(
-        server,
-        "OIDCProxy",
-        lambda **kwargs: calls.update(oidc="OIDC proxy must not be created"),
-    )
-    monkeypatch.setattr(
-        server,
-        "AzureProvider",
-        lambda **kwargs: calls.update(azure="Azure provider must not be created"),
-    )
-    monkeypatch.setattr(
-        server,
-        "MultiAuth",
-        lambda **kwargs: calls.update(multi="MultiAuth must not be created"),
-    )
-
-    assert server._http_auth() is verifier
-    assert calls == {
-        "verifier": {
-            "jwks_uri": (
-                "https://login.microsoftonline.com/tenant-id/discovery/v2.0/keys"
-            ),
-            "issuer": "https://login.microsoftonline.com/tenant-id/v2.0",
-            "audience": "mcp-client",
-            "required_scopes": ["mcp.access"],
-        }
-    }
-
-
-def test_http_auth_combines_oidc_login_with_direct_token_verification(
-    monkeypatch,
-):
-    calls = {}
-    verifier = object()
-    interactive = object()
-    combined = object()
-    monkeypatch.setattr(
-        http,
-        "get_auth_settings",
-        lambda: GenericOIDCAuthConfig(
-            provider="generic_oidc",
-            issuer="https://example.okta.com/oauth2/default",
-            jwks_uri="https://example.okta.com/oauth2/default/v1/keys",
-            required_audience="dataiku-mcp",
-            required_scope="mcp.access",
-            interactive_login=GenericOIDCInteractiveLoginConfig(
-                client_id="interactive-client",
-                client_secret="interactive-secret",
-            ),
-            delegation=GenericOIDCDelegationConfig(
-                token_endpoint="https://idp.example/token",
-                client_id="exchange-client",
-                client_secret="exchange-secret",
-            ),
-        ),
-    )
+    settings = settings.model_copy(update={"issuer": issuer, "jwks_uri": jwks_uri})
+    monkeypatch.setattr(http, "get_auth_settings", lambda: settings)
     monkeypatch.setattr(http, "get_server_settings", _server_settings)
-    monkeypatch.setattr(
-        server,
-        "JWTVerifier",
-        lambda **kwargs: calls.update(verifier=kwargs) or verifier,
-    )
-    monkeypatch.setattr(
-        server,
-        "OIDCProxy",
-        lambda **kwargs: calls.update(interactive=kwargs) or interactive,
-    )
-    monkeypatch.setattr(
-        server,
-        "MultiAuth",
-        lambda **kwargs: calls.update(combined=kwargs) or combined,
-    )
-
-    assert server._http_auth() is combined
-    assert calls["verifier"] == {
-        "jwks_uri": "https://example.okta.com/oauth2/default/v1/keys",
-        "issuer": "https://example.okta.com/oauth2/default",
-        "audience": "dataiku-mcp",
-        "required_scopes": ["mcp.access"],
-    }
-    assert calls["interactive"] == {
-        "config_url": (
-            "https://example.okta.com/oauth2/default/.well-known/openid-configuration"
-        ),
-        "client_id": "interactive-client",
-        "client_secret": "interactive-secret",
-        "token_verifier": verifier,
-        "base_url": "https://mcp.example",
-        "forward_resource": False,
-    }
-    assert calls["combined"] == {
-        "server": interactive,
-        "verifiers": verifier,
-    }
-
-
-def test_http_auth_combines_entra_login_with_direct_token_verification(monkeypatch):
     calls = {}
     verifier = object()
-    interactive = object()
-    combined = object()
-    monkeypatch.setattr(
-        http,
-        "get_auth_settings",
-        lambda: EntraAuthConfig(
-            provider="entra",
-            tenant_id="tenant-id",
-            client_id="mcp-client",
-            client_secret="mcp-secret",
-            required_scope="mcp.access",
-            interactive_login=True,
-        ),
+    proxy = SimpleNamespace(
+        update_default_scopes=lambda scopes: calls.update(scopes=scopes)
     )
-    monkeypatch.setattr(http, "get_server_settings", _server_settings)
     monkeypatch.setattr(
         server,
-        "JWTVerifier",
+        "IDTokenVerifier",
         lambda **kwargs: calls.update(verifier=kwargs) or verifier,
     )
     monkeypatch.setattr(
-        server,
-        "AzureProvider",
-        lambda **kwargs: calls.update(interactive=kwargs) or interactive,
+        server, "IDTokenOIDCProxy", lambda **kwargs: calls.update(proxy=kwargs) or proxy
     )
     monkeypatch.setattr(
-        server,
-        "MultiAuth",
-        lambda **kwargs: calls.update(combined=kwargs) or combined,
+        server, "MultiAuth", lambda **kwargs: calls.update(multi=kwargs) or "combined"
     )
-
-    assert server._http_auth() is combined
-    assert calls["verifier"]["audience"] == "mcp-client"
-    assert calls["interactive"] == {
-        "client_id": "mcp-client",
-        "client_secret": "mcp-secret",
-        "tenant_id": "tenant-id",
-        "required_scopes": ["mcp.access"],
-        "base_url": "https://mcp.example",
-        "token_issuer": "https://login.microsoftonline.com/tenant-id/v2.0",
-    }
-    assert calls["combined"] == {
-        "server": interactive,
-        "verifiers": verifier,
-    }
+    result = server._http_auth()
+    assert calls["verifier"] == dict(
+        jwks_uri=settings.jwks_uri,
+        issuer=settings.issuer,
+        audience=settings.required_audience,
+    )
+    if interactive:
+        assert result == "combined"
+        assert calls["proxy"] == dict(
+            config_url=f"{settings.issuer}/.well-known/openid-configuration",
+            client_id=settings.required_audience,
+            client_secret="secret",
+            token_verifier=verifier,
+            base_url="https://mcp.example",
+            verify_id_token=True,
+            forward_resource=False,
+        )
+        assert calls["scopes"] == ["openid", "email"]
+        assert calls["multi"] == dict(server=proxy, verifiers=verifier)
+    else:
+        assert result is verifier
+        assert "proxy" not in calls

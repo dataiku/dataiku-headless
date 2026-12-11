@@ -65,11 +65,6 @@ async def _call(name, **arguments):
 def test_all_v2_tools_require_selected_instance(monkeypatch, tool, arguments):
     monkeypatch.setattr(stdio, "_current_instance", None)
     monkeypatch.setattr(stdio, "get_instances", lambda: {})
-    monkeypatch.setattr(
-        server,
-        "exchange_http_token",
-        lambda *_: pytest.fail("No exchange without a selected profile"),
-    )
 
     async def run():
         async with Client(mcp) as client:
@@ -97,11 +92,13 @@ def _http_setup(monkeypatch, kind="deployer"):
     )
     events = []
 
-    async def exchange(_):
-        events.append("exchange")
-        return "backend-token"
+    original_bind = request.bind_http_dss_token
 
-    monkeypatch.setattr(server, "exchange_http_token", exchange)
+    def bind(token):
+        events.append("bind")
+        return original_bind(token)
+
+    monkeypatch.setattr(request, "bind_http_dss_token", bind)
     return events
 
 
@@ -152,7 +149,7 @@ def test_deployer_registry_uses_existing_sdk_handler(monkeypatch):
         ),
     ],
 )
-def test_v2_tools_reject_design_and_automation_before_exchange(
+def test_v2_tools_reject_design_and_automation_before_binding(
     monkeypatch, kind, tool, arguments
 ):
     events = _http_setup(monkeypatch, kind)
@@ -304,7 +301,7 @@ def test_invalid_operation_rejected_before_sdk_execution(
         assert request._pinned_instance.get() is None
 
     asyncio.run(run())
-    assert events == ["exchange"]
+    assert events == ["bind"]
 
 
 @pytest.mark.parametrize(
@@ -373,7 +370,7 @@ def test_expected_instance_rejects_stale_selection_before_sdk_execution(monkeypa
     asyncio.run(run())
 
 
-def test_http_pinning_survives_switch_during_exchange(monkeypatch):
+def test_http_pinning_survives_switch_during_binding(monkeypatch):
     profiles = {kind: _instance(kind) for kind in ("deployer", "design")}
     selection = {"issuer": {"alice": "deployer"}}
     _http_setup(monkeypatch)
@@ -381,16 +378,17 @@ def test_http_pinning_survives_switch_during_exchange(monkeypatch):
         http, "get_instances_and_selections", lambda: (profiles, selection)
     )
 
-    async def exchange(_):
-        selection["issuer"]["alice"] = "design"
-        await asyncio.sleep(0)
-        return "backend-token"
+    original_bind = request.bind_http_dss_token
 
-    monkeypatch.setattr(server, "exchange_http_token", exchange)
+    def bind(token):
+        selection["issuer"]["alice"] = "design"
+        return original_bind(token)
+
+    monkeypatch.setattr(request, "bind_http_dss_token", bind)
 
     def get_client():
         assert request.get_pinned_instance().name == "deployer"
-        assert request.get_http_dss_token() == "backend-token"
+        assert request.get_http_dss_token() == "mcp-token"
         return SimpleNamespace(
             get_projectdeployer=lambda: SimpleNamespace(list_stages=lambda: [])
         )

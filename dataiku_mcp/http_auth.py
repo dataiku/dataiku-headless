@@ -1,0 +1,101 @@
+# Copyright 2026 Dataiku SAS
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""OIDC login that retains the verified provider ID token for Dataiku."""
+
+import math
+import time
+
+from fastmcp.server.auth.oidc_proxy import OIDCProxy
+from fastmcp.server.auth.providers.jwt import JWTVerifier
+from fastmcp.server.auth.auth import AccessToken
+from fastmcp.server.auth.oauth_proxy.models import UpstreamTokenSet
+from fastmcp.utilities.auth import decode_jwt_payload
+from mcp.server.auth.provider import AuthorizationParams
+from mcp.shared.auth import OAuthClientInformationFull
+
+
+class IDTokenVerifier(JWTVerifier):
+    """Require the OIDC identity and lifetime claims in addition to JWT checks."""
+
+    async def verify_token(self, token: str) -> AccessToken | None:
+        verified = await super().verify_token(token)
+        if verified is None:
+            return None
+        claims = verified.claims
+        now = time.time()
+        for name in ("exp", "iat"):
+            value = claims.get(name)
+            if (
+                not isinstance(value, (int, float))
+                or isinstance(value, bool)
+                or not math.isfinite(value)
+            ):
+                return None
+        if claims["exp"] <= now or claims["iat"] > now:
+            return None
+        if "nbf" in claims:
+            nbf = claims["nbf"]
+            if not isinstance(nbf, (int, float)) or isinstance(nbf, bool) or nbf > now:
+                return None
+        for name in ("iss", "sub"):
+            if not isinstance(claims.get(name), str) or not claims[name]:
+                return None
+        # OIDC authorized-party claims, when present, must identify our client.
+        if "azp" in claims and claims["azp"] != self.audience:
+            return None
+        return verified
+
+
+class IDTokenOIDCProxy(OIDCProxy):
+    """Keep the ID token instead of substituting the upstream access token.
+
+    FastMCP still owns client-facing OAuth credentials, storage, and refresh.
+    These hooks are exercised against both supported FastMCP lockfiles.
+    """
+
+    async def authorize(
+        self, client: OAuthClientInformationFull, params: AuthorizationParams
+    ) -> str:
+        # OIDC must still be requested when a client supplies a narrower scope
+        # list than the server's advertised login defaults.
+        scopes = list(
+            dict.fromkeys([*self._default_scope_str.split(), *(params.scopes or [])])
+        )
+        return await super().authorize(
+            client, params.model_copy(update={"scopes": scopes})
+        )
+
+    def _uses_alternate_verification(self) -> bool:
+        # The normal proxy overwrites the verified ID token, scopes, and expiry
+        # with access-token values. Dataiku needs the verified ID token itself.
+        return False
+
+    def _get_verification_token(
+        self, upstream_token_set: UpstreamTokenSet
+    ) -> str | None:
+        token = super()._get_verification_token(upstream_token_set)
+        if token is not None:
+            # This unverified payload is used ONLY to schedule refresh sooner.
+            # FastMCP's JWTVerifier must still authenticate the token before use.
+            # Access-token expiry alone can outlive the ID token's expiry.
+            try:
+                expiry = decode_jwt_payload(token).get("exp")
+                if isinstance(expiry, (int, float)) and not isinstance(expiry, bool):
+                    upstream_token_set.expires_at = min(
+                        upstream_token_set.expires_at, expiry
+                    )
+            except (ValueError, TypeError):
+                return None
+        return token

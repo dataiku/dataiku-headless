@@ -97,6 +97,8 @@ If your organization provides a custom Dataiku Headless plugin, follow its
 setup instructions. For more connection options, see
 [Connecting to Dataiku](docs/connecting-to-dataiku.md).
 
+For a centrally hosted service, see [Streamable HTTP deployment](docs/self-hosting/http-deployment.md). HTTP authenticates users through OIDC and forwards verified provider ID tokens to Dataiku; no downstream token exchange is required.
+
 ## Contributing
 
 See [Contributing](CONTRIBUTING.md) to report an issue or open a pull request.

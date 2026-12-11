@@ -4,129 +4,126 @@
 > Deploying the Dataiku Headless MCP server over Streamable HTTP is not officially
 > supported by Dataiku.
 
-Streamable HTTP runs Dataiku Headless as a centrally managed service, rather than
-as a local process on each user's computer. An infrastructure administrator deploys
-the MCP server on a host that users can reach, exposes it through HTTPS, and gives
-it network access to one or more Dataiku instances.
+Run Headless as a centrally managed HTTPS service with network access to your
+Dataiku instances. Hosting on AWS, GCP, or another platform does not change the
+OIDC setup. Configure one identity provider per Headless deployment.
 
-The administrator also configures OAuth and a catalog of those Dataiku instances.
-Authenticated users can select an instance from the catalog, but cannot add or
-delete entries. The MCP server does not store Dataiku API keys: it exchanges each
-user's MCP access token for a short-lived token that Dataiku accepts.
+## Authentication model
 
-Clients can authenticate to the MCP server in two ways:
+Headless authenticates the user with the provider's signed **ID token**, then
+forwards that exact ID token to Dataiku. Dataiku independently verifies the token,
+maps its identity claim to an existing user, and applies that user's permissions.
+There is no OBO/RFC 8693 exchange, token-type selector, or Dataiku API key in HTTP
+configuration. Headless does not sign new Dataiku credentials.
 
-- **Interactive login:** the server redirects the user to the identity provider and
-  handles the callback. This is the usual mode for interactive agent harnesses such
-  as Codex and Claude.
-- **Direct bearer token:** the calling application obtains an MCP access token and
-  sends it with each request. This is useful for custom applications that manage
-  OAuth themselves.
+Two client modes are available:
 
-Both modes produce the same kind of MCP access token and use the same downstream
-token exchange.
+- **Interactive login:** FastMCP handles client-facing OAuth, consent, PKCE, and
+  sessions. The agent holds a Headless session credential; Headless resolves it to
+  the provider ID token on each request. The provider access token is not forwarded.
+- **Direct bearer:** a custom caller obtains an ID token for the configured OAuth
+  client and sends it as `Authorization: Bearer <id-token>` on every request.
+  This is an explicit ID-token authentication contract, not the standard MCP
+  access-token acquisition flow. Do not assume arbitrary clients support it.
+
+Headless checks the provider signature, issuer, OAuth client audience, subject,
+issued-at time, and expiry. The verifier currently uses RS256; configure the
+provider to sign ID tokens with RS256. A string or array `aud` must include the configured
+client ID. Login scopes such as `openid email` request identity claims; ID tokens
+need not contain an API `scope` or `scp` claim. API access tokens, including
+JWT-shaped tokens meant for Graph or Okta APIs, are not supported credentials.
+
+For a Dataiku-backed tool call, middleware binds the verified ID token to the
+request and the Dataiku SDK sends it as a JWT bearer credential. `(iss, sub)`
+identifies the user within Headless. Instance selection is per user; all selectable
+instances must trust the same provider and OAuth client audience. Switching an
+instance does not change the token's audience or permissions. The catalog is not
+an authorization list: Dataiku decides what the authenticated user can do.
+
+When available, FastMCP can refresh upstream credentials. ID-token expiry is
+checked independently of access-token expiry. If no valid ID token can be renewed,
+reauthenticate. There is no fallback to the provider access token. Providers may
+require additional consent or scopes to issue refresh tokens; without one, expect
+to sign in again when the ID token expires.
 
 | | Stdio | Streamable HTTP |
 | --- | --- | --- |
-| Deployment | Local process started by a plugin | Shared remote service |
-| MCP authentication | Local process boundary | OAuth access token |
-| Dataiku authentication | API key | Exchanged user access token |
-| Active instance | Process-wide | Selected per authenticated user |
-| Local file operations | Can read/write workstation paths | Cannot access caller workstation paths |
+| Deployment | Local process | Shared remote service |
+| Dataiku credential | API key or Code Studio ticket | Provider ID token |
+| Instance catalog | Local configuration | Administrator managed |
+| Active instance | Process-wide | Per authenticated user |
+| Workstation files | Accessible locally | Unavailable on the remote host |
 
-Streamable HTTP runs on the shared server, not the user's workstation. Tools that
-need a caller-supplied local path—such as local CSV export, file upload,
-project-library writes, or local plugin sources—are unavailable. Follow the
-object-specific skill guidance for supported HTTP alternatives.
-
-## How a request reaches Dataiku
-
-An access token's **audience** identifies the service allowed to accept it. Its
-**scope** describes the access granted to the caller. The token sent to the MCP
-server therefore cannot be sent directly to Dataiku: it has the wrong audience.
-
-For each Dataiku-backed tool call:
-
-1. The client obtains an MCP-audience access token, interactively or directly, and
-   sends it to the MCP server.
-2. The MCP server verifies its signature, issuer, audience, required scope, and
-   expiry.
-3. The server identifies the user and resolves the Dataiku instance they selected.
-4. It asks the identity provider to exchange the MCP token for a **delegated token**
-   whose audience and scope match that Dataiku instance.
-5. Dataiku verifies the delegated token, maps its subject to a Dataiku user, and
-   applies that user's normal Dataiku permissions.
-
-## Choose client authentication
-
-For an interactive Codex or Claude deployment, use **interactive login**. Set
-`server.public_url`, configure `auth.interactive_login`, and distribute the
-rendered HTTP plugin described below.
-
-For a custom caller that manages its own OAuth, use a **direct bearer token**.
-Remove `interactive_login` and make `server.public_url` optional. Configure the
-service URL plus token acquisition and `Authorization: Bearer` delivery in that
-custom caller's or organization's managed MCP-client configuration. The rendered
-HTTP plugin is not bearer-client configuration: it contains only the service URL
-and skills, with no bearer header or token provider.
+Local CSV exports, workstation uploads, project-library writes, and local plugin
+sources cannot access the caller's filesystem over HTTP. Consult the matching
+skill reference for alternatives. Govern execution remains stdio-only.
 
 ## Deploy the server
 
-Before starting, prepare:
+Prepare DNS/HTTPS, network access from Headless to Dataiku and the identity
+provider, an OIDC web client, and administrator access to Dataiku JWT settings.
+When using a reverse proxy, preserve the original scheme and host and forward the
+**whole public origin**, not just `/mcp`: OAuth metadata, consent, login, callback,
+and token endpoints live outside the MCP path. Do not put a separate interactive
+login wall in front of those endpoints.
 
-- a server with DNS and HTTPS, either directly or through a reverse proxy;
-- network access from that server to every configured Dataiku URL;
-- the identity-provider configuration for one of the supported exchange modes; and
-- administrator access to configure JWT authentication on each Dataiku instance.
-
-If using a reverse proxy, forward the original scheme and host. Route the whole
-public origin to the MCP server: OAuth metadata, login, callback, consent, and token
-endpoints are served outside the configured MCP path.
-
-Complete the matching identity-provider setup before writing the settings file:
-[Microsoft Entra ID](#microsoft-entra-id) or
-[generic OIDC and RFC 8693](#generic-oidc-and-rfc-8693). Also complete
-[Dataiku JWT trust](#configure-dataiku-to-trust-delegated-jwts) for every configured
-Dataiku instance.
-
-Choose the matching example, then restrict the settings file because it contains
-OAuth client secrets:
+Register `https://mcp.example/auth/callback` as the web client's exact redirect URI.
+Copy one of the examples and protect the file because it holds a client secret:
 
 ```bash
 mkdir -p ~/.dataiku
-cp .dataiku/http-config.json.entra-example ~/.dataiku/http-config.json
+cp .dataiku/http-config.json.example ~/.dataiku/http-config.json
 chmod 600 ~/.dataiku/http-config.json
 uv run --quiet --locked --script runtime/run_mcp.py --transport http
 ```
 
-For RFC 8693, copy `.dataiku/http-config.json.generic_oidc-example` instead. The
-default destination is `~/.dataiku/http-config.json`; use `--settings-path PATH` to
-choose another file.
+Use `--settings-path PATH` to override `~/.dataiku/http-config.json`.
 
-The settings file has four sections:
+Configure OIDC authentication:
 
-- `server` controls the listening address, MCP path, and externally visible URL.
-- `auth` configures incoming-token verification, optional interactive login, and
-  token exchange.
-- `dss_instances` lists the Dataiku endpoints users may select and the audience or
-  scope requested for each one. Each entry requires an explicit `instance_type`:
-  `design`, `automation`, `deployer`, `govern`, or `agent-management`.
-  Govern profiles support discovery only over HTTP; executing Govern operations
-  requires stdio.
-- `user_selections` records each authenticated user's current instance. Start with
-  an empty object; the server manages it.
+```json
+{
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8000,
+    "path": "/mcp",
+    "public_url": "https://mcp.example"
+  },
+  "auth": {
+    "issuer": "https://idp.example",
+    "jwks_uri": "https://idp.example/keys",
+    "required_audience": "your-login-client-id",
+    "scopes": ["openid", "email"],
+    "interactive_login": {
+      "client_id": "your-login-client-id",
+      "client_secret": "replace-with-secret"
+    }
+  },
+  "dss_instances": {
+    "prod": {
+      "url": "https://dataiku.example",
+      "instance_type": "design"
+    }
+  },
+  "user_selections": {}
+}
+```
 
-`instance_type` controls tool access. Unsupported calls fail before backend token
-exchange.
+`required_audience` must equal the interactive client ID. Discovery is loaded from
+`<issuer>/.well-known/openid-configuration`. `scopes` defaults to `openid email`;
+include `openid` for interactive login and add `profile` or provider-supported
+refresh scopes if needed. No token API-scope requirement is configured.
 
-Authentication, transport, and instance settings are loaded at startup, so restart
-the server after changing them. User selections are updated in memory and persisted
-as users call `switch_instance`. This file-backed selection state supports one
-server process.
+For direct bearer, omit `interactive_login` and optionally `server.public_url`;
+keep the expected OAuth client audience explicit. Direct bearer requires issuer, JWKS URL, and expected client audience, without
+interactive client credentials.
 
-The instance catalog is not an authorization list: any authenticated user can
-select an entry, and Dataiku decides what that user may do. `configure_instance` and
-`delete_instance` are therefore disabled in HTTP mode.
+Settings load at startup; restart after editing them. Start `user_selections` empty;
+Headless persists user selections as they switch instances. This file-backed state
+supports **one server process**. `configure_instance` and `delete_instance` are
+disabled over HTTP. Remove old `delegation`, `required_scope`, `delegated_scope`,
+and `delegated_audience` entries: strict configuration validation rejects unknown
+fields. Keep keys, secrets, and tokens out of agent conversations.
 
 ## Distribute the interactive OAuth plugin
 
@@ -163,238 +160,155 @@ Dataiku MCP server enabled in each client: disable the public stdio plugin befor
 installing this interactive-OAuth HTTP plugin. Direct-bearer clients are configured
 through their custom or managed harness instead.
 
-## Microsoft Entra ID
+## Identity-provider setup
 
-The Entra mode supports public-cloud, single-tenant v2 user tokens and the OAuth
-on-behalf-of (OBO) flow. It does not support application-only tokens.
+All examples use a confidential OIDC web application, authorization-code login,
+and the callback above. The snippets below illustrate selected **ID-token claims**,
+not complete tokens; actual tokens must include valid signatures and timestamps.
+Use the provider's discovery document for the exact signing-key URL.
 
-The examples use these values:
+### Google
 
-- `<tenant-id>`: the Directory (tenant) ID.
-- `<mcp-app-client-id>`: the Application (client) ID of the MCP registration.
-- `<dataiku-app-client-id>`: the Application (client) ID of a Dataiku API registration.
-- `<public-url>`: the HTTPS base URL of the deployed MCP server.
+Create a Web application OAuth client in Google Auth Platform, configure its
+consent/audience settings, and register the callback. Configure OIDC with:
 
-Two app registrations are required. The **MCP registration** represents the API
-that clients call and acts as the confidential client during OBO. The **Dataiku API
-registration** represents the downstream resource for which Entra issues the
-delegated token. The current MCP server authenticates with a client secret;
-certificate credentials are not yet supported.
+- `issuer`: `https://accounts.google.com`
+- `jwks_uri`: `https://www.googleapis.com/oauth2/v3/certs`
+- `required_audience` and interactive `client_id`: your `*.apps.googleusercontent.com` ID
+- `scopes`: `["openid", "email"]`
 
-Both registrations must request v2 access tokens. The MCP registration controls
-the token accepted by the MCP server; the Dataiku API registration controls the
-delegated token accepted by Dataiku.
+```json
+{"iss":"https://accounts.google.com","aud":"123.apps.googleusercontent.com","sub":"10769150350006150715113082367","email":"alice@example.com","email_verified":true}
+```
 
-### 1. Register the Dataiku API
+The separate Google access token is typically opaque and is not the credential
+Dataiku receives. Enforce verified-email and Workspace-domain policies where
+required; requesting an email or suggesting a domain is not itself an allow-list.
+See [Google OpenID Connect](https://developers.google.com/identity/openid-connect/openid-connect).
 
-In **Microsoft Entra admin center → App registrations**:
+### Microsoft Entra ID
 
-1. Create a single-tenant registration for the Dataiku instance. This resource
-   registration needs no redirect URI or credential.
-2. Under **Expose an API**, accept the default Application ID URI
-   `api://<dataiku-app-client-id>` and add an enabled delegated scope named
-   `dataiku.access`.
-3. In this Dataiku API registration's Microsoft Graph app manifest, set
-   `api.requestedAccessTokenVersion` to `2`. Access-token format is controlled by
-   the target resource registration, not by the token endpoint: leaving this
-   value unset or setting it to `1` makes Entra issue a v1 token even when the MCP
-   server uses the v2 OBO endpoint.
-4. Record the client ID and the full scope
-   `api://<dataiku-app-client-id>/dataiku.access`.
-
-Use a separate registration for each Dataiku instance that needs a distinct token
-audience.
-
-### 2. Register the MCP server
-
-1. Create a single-tenant registration for the MCP server.
-2. Under **Expose an API**, accept `api://<mcp-app-client-id>` and add an enabled
-   delegated scope named `mcp.access`. Clients request this scope when calling the
-   MCP server.
-3. Set `api.requestedAccessTokenVersion` to `2` in this MCP registration's
-   Microsoft Graph app manifest so clients receive a v2 token for the MCP server.
-4. Under **Authentication**, add `<public-url>/auth/callback` as a **Web** redirect
-   URI.
-5. Under **Certificates & secrets**, create a client secret and store its value
-   securely for the MCP settings file.
-6. Under **API permissions → Add a permission → My APIs**, select each Dataiku API and
-   add its delegated `dataiku.access` permission. This permits the MCP application to
-   request a Dataiku token on behalf of the signed-in user.
-7. Grant administrator consent for the tenant.
-
-See Microsoft's guidance for [exposing API scopes](https://learn.microsoft.com/en-us/entra/identity-platform/quickstart-configure-app-expose-web-apis),
-[granting a client access to an API](https://learn.microsoft.com/en-us/entra/identity-platform/quickstart-configure-app-access-web-apis),
-[access-token versions](https://learn.microsoft.com/en-us/entra/identity-platform/access-tokens),
-and the [OBO flow](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-on-behalf-of-flow).
-
-### 3. Configure the MCP server
+Create one single-tenant web app registration, register the callback, and create a
+client secret. There is no downstream Dataiku API registration, exposed API scope,
+or OBO permission to configure. Use the same OIDC model:
 
 ```json
 {
-  "server": {
-    "host": "127.0.0.1",
-    "port": 8000,
-    "path": "/mcp",
-    "public_url": "https://mcp.example"
-  },
-  "auth": {
-    "provider": "entra",
-    "tenant_id": "replace-with-tenant-id",
-    "client_id": "replace-with-mcp-app-client-id",
-    "client_secret": "replace-with-secret",
-    "required_scope": "mcp.access",
-    "interactive_login": true
-  },
-  "dss_instances": {
-    "prod": {
-      "url": "https://dataiku.example",
-      "instance_type": "automation",
-      "delegated_scope": "api://replace-with-dataiku-app-client-id/dataiku.access"
-    }
-  },
-  "user_selections": {}
+  "issuer": "https://login.microsoftonline.com/TENANT-ID/v2.0",
+  "jwks_uri": "https://login.microsoftonline.com/TENANT-ID/discovery/v2.0/keys",
+  "required_audience": "LOGIN-APP-ID",
+  "scopes": ["openid", "email", "profile"],
+  "interactive_login": {
+    "client_id": "LOGIN-APP-ID",
+    "client_secret": "replace-with-secret"
+  }
 }
 ```
 
-`tenant_id` identifies the Entra tenant. `client_id` and `client_secret` come from
-the MCP registration. For each Dataiku instance, `delegated_scope` is the full scope
-exposed by its Dataiku API registration. Do not add `delegated_audience`: Entra derives
-the downstream resource from this scope.
-
-The server derives the tenant-specific v2 issuer, JWKS URI, token endpoint, and
-incoming audience. A valid incoming token has the MCP client ID as `aud` and
-`mcp.access` in `scp`; the exchanged token has the Dataiku client ID as `aud` and
-`dataiku.access` in `scp`.
-
-For direct bearer mode, remove `interactive_login` and optionally `public_url`.
-The client ID and secret remain required because the server still performs OBO.
-
-## Generic OIDC and RFC 8693
-
-Generic mode separates two concerns. First, the MCP server verifies an incoming
-OIDC access token. It may obtain that token through interactive login, or the caller
-may supply it directly. Second, a confidential exchange client trades that token
-for one that Dataiku accepts.
-
-The authorization server must:
-
-- issue signed OIDC access JWTs and publish JWKS;
-- support an OIDC web client when interactive login is enabled;
-- accept an access token through [RFC 8693 token exchange](https://www.rfc-editor.org/rfc/rfc8693.html);
-- authenticate the exchange client with HTTP Basic client ID and secret; and
-- return an access token whose issuer, audience, scope, and subject Dataiku trusts.
-
-The interactive and exchange clients may be separate registrations. Their exact
-setup, trust, and consent requirements depend on the authorization server.
+Substitute your actual tenant ID in both URLs. The ID-token
+`aud` is the **login app's client ID**, not a Dataiku API or Microsoft Graph ID.
 
 ```json
-{
-  "server": {
-    "host": "127.0.0.1",
-    "port": 8000,
-    "path": "/mcp",
-    "public_url": "https://mcp.example"
-  },
-  "auth": {
-    "provider": "generic_oidc",
-    "issuer": "https://idp.example/oauth2/mcp",
-    "jwks_uri": "https://idp.example/oauth2/mcp/keys",
-    "required_audience": "dataiku-mcp",
-    "required_scope": "mcp.access",
-    "interactive_login": {
-      "client_id": "dataiku-mcp",
-      "client_secret": "replace-with-secret"
-    },
-    "delegation": {
-      "token_endpoint": "https://idp.example/oauth2/token",
-      "client_id": "dataiku-mcp-exchange",
-      "client_secret": "replace-with-exchange-secret"
-    }
-  },
-  "dss_instances": {
-    "prod": {
-      "url": "https://dataiku.example",
-      "instance_type": "automation",
-      "delegated_audience": "dataiku-prod",
-      "delegated_scope": "dataiku.api"
-    }
-  },
-  "user_selections": {}
-}
+{"iss":"https://login.microsoftonline.com/TENANT/v2.0","aud":"LOGIN-APP-ID","sub":"app-specific-subject","oid":"user-object-id","tid":"TENANT","preferred_username":"alice@example.com"}
 ```
 
-`issuer`, `jwks_uri`, `required_audience`, and `required_scope` describe the token
-accepted by the MCP server. `delegation` identifies the token endpoint and the
-confidential client allowed to exchange it. Each Dataiku instance supplies the
-`delegated_audience` and `delegated_scope` requested for its resulting token. One
-settings file uses one exchange endpoint and client for all instances.
+`email` is not guaranteed to be available or appropriate as a durable identifier;
+`preferred_username` is mutable and is not necessarily an email address. `oid` is
+an immutable user identifier within a tenant, but only use it for Dataiku mapping
+if the corresponding Dataiku user field actually contains that value. Select and
+provision the mapping explicitly. See [Entra ID-token claims](https://learn.microsoft.com/en-us/entra/identity-platform/id-token-claims-reference).
 
-For direct bearer mode, remove `interactive_login` and optionally `public_url`.
-`delegation` remains required for Dataiku-backed tools.
+### Okta
 
-## Configure Dataiku to trust delegated JWTs
+Create an OIDC Web Application and use the built-in **org authorization server**
+for this identity-only setup. Configure OIDC with issuer
+`https://YOUR-ORG.okta.com`, JWKS `https://YOUR-ORG.okta.com/oauth2/v1/keys`, and the
+web application's client ID as audience. Request `openid email profile` as needed.
 
-This step is required for both exchange modes. Dataiku validates the delegated token
-returned by the identity provider—not the original token sent to the MCP server.
-Configure each Dataiku instance with values taken from that delegated token:
+```json
+{"iss":"https://YOUR-ORG.okta.com","aud":"LOGIN-CLIENT-ID","sub":"00u-example-user","email":"alice@example.com"}
+```
 
-| Dataiku setting | Purpose |
+No custom authorization server/API Access Management is needed just to obtain an
+OIDC ID token. If your organization already uses a custom authorization server,
+use its exact issuer and discovered JWKS instead. Org-server **access tokens** are
+for Okta, must be treated as opaque, and are not forwarded even if they look like
+JWTs. See [Okta authorization servers](https://developer.okta.com/docs/concepts/auth-servers/).
+
+### Keycloak
+
+Create a confidential OpenID Connect client, enable Standard Flow, and register
+the callback. Use OIDC with issuer
+`https://auth.example/realms/REALM`, JWKS
+`https://auth.example/realms/REALM/protocol/openid-connect/certs`, and the login
+client ID as audience. Include the appropriate `email`/`profile` client scopes and
+mappers when those claims are used for Dataiku mapping.
+
+```json
+{"iss":"https://auth.example/realms/REALM","aud":"headless-login","sub":"keycloak-user-id","preferred_username":"alice","email":"alice@example.com"}
+```
+
+The ID token normally targets the login client. Access-token audience mappers,
+lightweight access tokens, and token-exchange settings are not needed for this
+ID-token flow. See [Keycloak OIDC clients and client scopes](https://www.keycloak.org/docs/latest/server_admin/).
+
+## Configure Dataiku JWT trust and user mapping
+
+Configure **each** Dataiku instance to trust the forwarded provider ID token:
+
+| Setting | Value |
 | --- | --- |
-| Issuer | Must exactly match the token's `iss` claim |
-| JWKS URI | Supplies the public keys used to verify its signature |
-| Audience | Must match the token's `aud` claim |
-| Scope | Permission Dataiku requires from the token |
-| Scope claim key and format | Identifies whether the scope claim is a string or array |
-| Subject match | Chooses the Dataiku user field compared with the token's `sub` |
+| Issuer | Exact token `iss` |
+| JWKS URI | Provider public signing keys |
+| Audience | Login application's client ID (the ID-token audience) |
+| API scope | No API-scope requirement for ID tokens |
+| Subject claim | `sub`, or the chosen `alternativeSubjectClaimKey` |
+| Subject match | Dataiku user login (`LOGIN`) or email (`EMAIL`) |
 
-Current Dataiku releases configure these values through general settings. A forthcoming
-Dataiku release will expose the equivalent settings in the administration UI. Until
-then, run the following from a Dataiku Python environment as a Dataiku administrator.
-It replaces the existing global JWT settings, so record the previous value first.
+Headless always enforces the configured audience. Confirm whether your Dataiku
+release also enforces its audience setting; do not rely on that check being
+present in every release.
+
+For releases exposing these settings through general settings, an administrator
+can update `jwtAuthSettings` from a Dataiku Python environment. Review the existing
+settings first and preserve unrelated configuration. Example for Google, where
+email is deliberately chosen to match provisioned Dataiku users:
 
 ```python
 import dataiku
 
-TENANT_ID = "replace-with-tenant-id"
-DATAIKU_APP_CLIENT_ID = "replace-with-dataiku-app-client-id"
-ENTRA_ISSUER = f"https://login.microsoftonline.com/{TENANT_ID}/v2.0"
-
-admin = dataiku.api_client()
-settings = admin.get_general_settings()
+settings = dataiku.api_client().get_general_settings()
 raw = settings.get_raw()
-
-print("Previous JWT settings:", raw.get("jwtAuthSettings"))
-
+previous = dict(raw.get("jwtAuthSettings") or {})  # retain for rollback
 raw["jwtAuthSettings"] = {
+    **previous,
     "enabled": True,
-    "issuer": ENTRA_ISSUER,
+    "issuer": "https://accounts.google.com",
     "keysFormat": "JWKS_URI",
-    "jwksUri": (
-        f"https://login.microsoftonline.com/{TENANT_ID}"
-        "/discovery/v2.0/keys"
-    ),
-    "audience": DATAIKU_APP_CLIENT_ID,
-    "scope": "dataiku.access",
-    "scopeClaimFormat": "STRING",
-    "scopeClaimKey": "scp",
-    "subjectMatch": "LOGIN",
+    "jwksUri": "https://www.googleapis.com/oauth2/v3/certs",
+    "audience": "replace-with-client-id.apps.googleusercontent.com",
+    "scope": "",
+    "alternativeSubjectClaimKey": "email",
+    "subjectMatch": "EMAIL",
 }
-
 settings.save()
 ```
 
-For generic OIDC, use the exact issuer, JWKS URI, audience, scope claim name, and
-string-or-array format found in the exchanged token.
+`alternativeSubjectClaimKey` selects a claim; `subjectMatch` selects the Dataiku
+user field it must equal. Without an alternative, use the standard `sub`. Do not
+assume all providers' subjects equal a login or email, or that every user has every
+optional claim. Ensure the claim comes from the signed token and is governed by
+your identity-provider policies. For email mapping, establish verification and
+account-lifecycle rules; a signed email is not necessarily a verified or immutable
+email. `alternativeSubjectClaimKey` availability depends on the Dataiku release;
+check your deployed version's settings. This server does not provision users or
+modify JWT trust automatically.
 
-> **Current subject-mapping limitation**
->
-> Dataiku always reads the standard JWT `sub` claim. `subjectMatch` only chooses whether
-> that value is compared with the Dataiku user's login (`LOGIN`) or email (`EMAIL`); it
-> cannot select another JWT claim. This remains true for the forthcoming UI.
->
-> Entra uses a pairwise, application-specific `sub`, so it normally differs from a
-> person's login and email. The MCP and Dataiku tokens may also contain different `sub`
-> values for the same user because they target different applications. For now, the
-> delegated token's `sub` must equal the selected Dataiku login or email. Validate this
-> constraint before production rollout. See Microsoft's
-> [access-token claims reference](https://learn.microsoft.com/en-us/entra/identity-platform/access-token-claims-reference).
+## Verify the deployment
+
+Complete a real login and run `list_instances`, `switch_instance`, then
+`get_current_instance` and a read allowed on that instance type. Confirm Dataiku
+sees the intended user and rejects unauthorized operations. Verify renewal or
+reauthentication after ID-token expiry. Test each configured Dataiku instance's
+trust. Automated tests use signed fixtures, not live provider credentials; they
+do not establish that a particular tenant or Dataiku deployment is configured.

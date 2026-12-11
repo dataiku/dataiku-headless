@@ -334,8 +334,6 @@ def test_instance_models_require_explicit_types(config_model):
     fields = {"url": "https://typed.example"}
     if config_model is StdioDSSInstanceConfig:
         fields["api_key"] = "secret"
-    else:
-        fields["delegated_scope"] = "dss.api"
     with pytest.raises(ValueError, match="instance_type"):
         config_model.model_validate(fields)
 

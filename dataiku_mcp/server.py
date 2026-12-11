@@ -21,14 +21,11 @@ from typing import Any
 from fastmcp import FastMCP
 from fastmcp.exceptions import NotFoundError
 from fastmcp.server.auth import MultiAuth
-from fastmcp.server.auth.oidc_proxy import OIDCProxy
-from fastmcp.server.auth.providers.azure import AzureProvider
-from fastmcp.server.auth.providers.jwt import JWTVerifier
 from fastmcp.server.dependencies import get_access_token
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from mcp.types import CallToolRequestParams
 
-from .auth import exchange_http_token
+from .http_auth import IDTokenOIDCProxy, IDTokenVerifier
 from .config import http, request, stdio
 from .instance_policy import (
     INSTANCE_MANAGEMENT_POLICY,
@@ -43,48 +40,34 @@ logger = logging.getLogger("dataiku-mcp")
 DSS_INDEPENDENT_TOOL_TAG = "dss-independent"
 
 
-def _http_auth() -> JWTVerifier | MultiAuth:
+def _http_auth() -> IDTokenVerifier | MultiAuth:
     auth_settings = http.get_auth_settings()
-    direct_token_verifier = JWTVerifier(
+    direct_token_verifier = IDTokenVerifier(
         jwks_uri=auth_settings.jwks_uri,
         issuer=auth_settings.issuer,
         audience=auth_settings.required_audience,
-        required_scopes=[auth_settings.required_scope],
     )
-    if auth_settings.provider == "entra":
-        interactive_enabled = auth_settings.interactive_login
-    else:
-        interactive_enabled = auth_settings.interactive_login is not None
+    interactive_enabled = auth_settings.interactive_login is not None
     if not interactive_enabled:
         return direct_token_verifier
 
     server_settings = http.get_server_settings()
-    if auth_settings.provider == "entra":
-        interactive_provider = AzureProvider(
-            client_id=auth_settings.client_id,
-            client_secret=auth_settings.client_secret,
-            tenant_id=auth_settings.tenant_id,
-            required_scopes=[auth_settings.required_scope],
-            base_url=server_settings.public_url,
-            token_issuer=auth_settings.issuer,
-        )
-    else:
-        interactive_settings = auth_settings.interactive_login
-        interactive_provider = OIDCProxy(
-            config_url=(
-                f"{auth_settings.issuer.rstrip('/')}/.well-known/openid-configuration"
-            ),
-            client_id=interactive_settings.client_id,
-            client_secret=interactive_settings.client_secret,
-            token_verifier=direct_token_verifier,
-            base_url=server_settings.public_url,
-            forward_resource=False,
-        )
+    interactive_settings = auth_settings.interactive_login
+    interactive_provider = IDTokenOIDCProxy(
+        config_url=f"{auth_settings.issuer.rstrip('/')}/.well-known/openid-configuration",
+        client_id=interactive_settings.client_id,
+        client_secret=interactive_settings.client_secret,
+        token_verifier=direct_token_verifier,
+        base_url=server_settings.public_url,
+        verify_id_token=True,
+        forward_resource=False,
+    )
+    interactive_provider.update_default_scopes(auth_settings.scopes)
     return MultiAuth(server=interactive_provider, verifiers=direct_token_verifier)
 
 
 class RequestContextMiddleware(Middleware):
-    """Bind request identity, active instance, and delegated DSS credentials."""
+    """Bind request identity, active instance, and provider ID tokens."""
 
     async def on_call_tool(
         self,
@@ -132,8 +115,7 @@ class RequestContextMiddleware(Middleware):
                     raise ValueError(
                         "Govern operations require stdio; HTTP authentication is unsupported."
                     )
-                dss_token = await exchange_http_token(access_token.token)
-                dss_token_reset_token = request.bind_http_dss_token(dss_token)
+                dss_token_reset_token = request.bind_http_dss_token(access_token.token)
             return await call_next(context)
         finally:
             if dss_token_reset_token is not None:

@@ -59,7 +59,7 @@ export DKU_API_KEY="your-api-key"
   them in profiles. Client verification uses the path or the normal trust store;
   only explicit environment instances honor `DKU_NO_CHECK_CERTIFICATE`.
 - Client construction maps `api_key` to the SDK's `api_key` parameter and
-  `api_ticket` to `internal_ticket`. HTTP requests continue to use delegated
+  `api_ticket` to `internal_ticket`. HTTP requests forward verified provider ID tokens using
   `jwt_bearer_token` authentication and do not use the stdio credential rule.
 - The setup UI continues to accept API keys. Profile files use the same stdio
   validation and omit unused credentials when saved.
@@ -92,7 +92,7 @@ export DKU_API_KEY="your-api-key"
 
 ## Tool Metadata
 
-- Every registered tool declares `meta.allowed_instance_types` using the shared presets in `dataiku_mcp/instance_policy.py`. Middleware enforces this declaration against the request-pinned instance before DSS token exchange or dispatch; missing or malformed declarations fail closed. Keep the complete catalog visible and extend the exact policy contract in `tests/test_instance_policy.py` when adding or changing a tool.
+- Every registered tool declares `meta.allowed_instance_types` using the shared presets in `dataiku_mcp/instance_policy.py`. Middleware enforces this declaration against the request-pinned instance before credential binding or dispatch; missing or malformed declarations fail closed. Keep the complete catalog visible and extend the exact policy contract in `tests/test_instance_policy.py` when adding or changing a tool.
 
 - Give each tool a short human title and a one-line description of what it is for and when to reach for it.
 - State verified minimum Dataiku server versions for capabilities introduced after Dataiku 14.7. Do not add version notices merely because Headless newly exposes functionality already available in Dataiku 14.7. SDK dependency versions and Dataiku server requirements are distinct.
@@ -117,7 +117,7 @@ export DKU_API_KEY="your-api-key"
 - Register one stable, directly visible MCP tool catalog. Do not change registration when instances switch. The bounded operation-registry pilot exposes fixed search/describe/read/write tools; operation discovery does not dynamically register MCP tools.
 - Classify v1 tools with `PROJECT_READ_POLICY`, `PROJECT_EXECUTION_POLICY`, `ADMIN_POLICY` or `PROJECT_EDIT_POLICY`; use `API_OPERATIONS_POLICY` for shared operation tools and `INSTANCE_MANAGEMENT_POLICY` for connection controls. The categories describe purpose: execution includes status/polling, administration includes instance inspection and project folders, and project edits include project Cobuild.
 - Only the `INSTANCE_MANAGEMENT_POLICY` group is exempt from requiring a selected profile. All v1 and v2 Dataiku tools, including operation search/describe, require one. Read/write execution handlers validate their selected operation directly.
-- Every tool declares allowed_instance_types metadata. Middleware enforces it against the pinned request instance before backend token exchange. Operation handlers additionally enforce the selected operation’s instance policy, read/write effect, arguments and transport before invoking its SDK adapter; missing declarations fail closed.
+- Every tool declares allowed_instance_types metadata. Middleware enforces it against the pinned request instance before backend credential binding. Operation handlers additionally enforce the selected operation’s instance policy, read/write effect, arguments and transport before invoking its SDK adapter; missing declarations fail closed.
 - `SUPPORTED_DSS_INSTANCE_TYPES` identifies types served by the DSS client independently of project-tool policies; Govern uses its own SDK client.
 - Product operations use public Python SDK methods only; do not call private transport helpers or add direct endpoint fallbacks. Govern execution is stdio-only.
 - Operation arguments use one Pydantic model for discovery and execution. Never accept caller-supplied HTTP methods or paths. Keep backend requirements and response projections explicit; catalog presence does not verify live server support. Preserve Cobuild routing for in-project asset construction.
