@@ -43,7 +43,7 @@ Do not use this guide when:
 2. When changing an existing asset, inspect it through its relevant object guide before preparing the Cobuild request. For greenfield work, ask Cobuild to inspect the necessary project context.
 3. Reuse a known `conversation_id` only with its matching `project_key`. For a requested continuation without an available ID, use `list_cobuild_conversations` to rediscover it.
 4. Start a conversation with `start_cobuild_conversation` only when no existing conversation applies. Keep the default `client_application` unless the calling workflow names another value.
-5. Send the grounded request with `conversation_id` and `project_key`. Set `allow_edit_project=false` for inspection or explanation and `true` for an explicitly requested creation or modification.
+5. Send the grounded request through `send_cobuild_message` with `conversation_id` and `project_key`. Omit `conversation_mode` for the default `"BUILD"`; see Optional Plan Mode below. Set `allow_edit_project=true` only for authorized changes; it defaults to `false`.
 6. A message, confirmation answer, or question answer waits for up to 240 seconds by default. If it returns `status=queued` or `status=in_progress`, keep calling `get_cobuild_turn_status` with its exact `turn_id` until it returns a terminal result; never resend the instruction. Cobuild has a finite server-side timeout, so this polling does not continue indefinitely.
 7. If an interrupted call loses its response, use `list_cobuild_conversations` to recover the conversation's `current_turn_id`. When it is present, call `get_cobuild_turn_status` before doing anything else; when it is absent, a new message may be sent.
 8. Independent work may continue while a turn is pending. Retain its `conversation_id` and `turn_id`, then poll again after each bounded unit of independent work and before any dependent action or completion report.
@@ -52,19 +52,36 @@ Do not use this guide when:
 11. If Cobuild returns a question request, call `get_cobuild_turn_status` with its exact `turn_id`, then inspect its retained `question` object before using `answer_cobuild_question`.
 12. If an answer returns "No pending question/confirmation found," do not retry. Inspect the project or UI state, then continue the same conversation with a new message if appropriate.
 
+## Optional Plan Mode
+
+`send_cobuild_message` defaults to `conversation_mode="BUILD"`. Use `conversation_mode="PLAN"` when the user requests planning or a draft would help resolve complex dependencies or design uncertainty. Multiple steps alone do not require planning. Mode selection does not grant edit permissions.
+
+### Availability
+
+Native plans require Dataiku **14.7.5+ on the 14.7 line, 15.0.2+ on the 15.0 line, or 15.1+**. Headless checks the server version before PLAN, approval, and detachment; unknown or unreadable versions block these operations. SDK/tool availability alone does not establish server support, enabled features, or permissions.
+
+Without native support, keep a local plan and consult Cobuild through BUILD with edit grants unset. This has no native draft or milestone tracking. Never automatically retry a failed PLAN as an editing BUILD. Preserve required reviews; report the gap if native planning itself is required.
+
+### Plan Then Build
+
+1. Send `conversation_mode="PLAN"` with edit grants unset. Review the returned `plan` and milestones against the requested outcome, constraints, authorized scope, and verification needs. Request revisions in PLAN mode. Approval requires a draft snapshot from the current turn; if absent, ask Cobuild to update it.
+2. Approve autonomously within existing authorization unless the user or calling workflow requires review, or judgment or permission is missing. Call `approve_cobuild_plan` with the reviewed `turn_id` and authorized edit grants. This immediately starts execution, potentially across all milestones; keep plans bounded when independent checks must happen between units. Dataiku approves its current draft, so avoid concurrent UI edits during review and approval.
+3. Poll approval turns as usual and verify saved assets directly. Returned plans show the latest milestone states emitted during that turn; unrecognized statuses appear as `UNKNOWN`.
+4. Use `detach_cobuild_plan` to discard a draft or detach an active plan before planning again. Detachment returns to BUILD without removing saved assets. For design consultation only, detach the draft and execute separately verified units.
+
 ## Prompt Guidance
 
-- When the user requests a Dataiku Agent Skill, use `list_cobuild_skills` for the conversation and pass the returned `name` in `skills`. The list reflects skills configured for Cobuild in Dataiku. Creating a Dataiku Agent Skill alone does not make it selectable. Selection applies to one message.
-- Leave `intelligence_level` unset to use Dataiku defaults. Set it when the user requests a specific level and the instance supports the choice.
-- Unless the user explicitly requests otherwise, keep each turn to one coherent unit of work. For example, creating a recipe, adding descriptions to a number of objects, editing a Wiki. The intention here is to not submit large, monolithic instructions to Cobuild that cover many actions at once.
-- Large transformations may hit Cobuild's server-side time cap and end mid-turn. After a timed-out turn, inspect the project to see what was actually created, then re-issue instructions covering only the remaining work.
-- Include the user's explicit requirements in the instruction, using their wording for names, titles, and formats, and avoid narrowing, deferring, or substituting what was asked for without checking with the user.
-- Prefer explicit Dataiku object names in prompts.
-- For creation requests, describe the intended asset, inputs, outputs, and constraints clearly.
-- If Cobuild needs project context, mention the relevant datasets, recipes, folders, models, dashboards, or other assets directly by name.
-- For existing assets, include the configuration and constraints discovered through the relevant guide.
-- Prefer verifying results by reading the project directly (for example `./dashboards.md` and `./datasets.md`) over asking Cobuild to verify its own work.
-- When the request touches project library source, state the destination path chosen per `./project-libraries.md`.
+Treat Cobuild as the Dataiku implementation expert. Convey intent and evidence, then verify results independently.
+
+- State the outcome or question, relevant object names, inputs, expected outputs, and constraints in plain language. For edits, identify behavior to preserve.
+- Preserve explicit user requirements, including names, formats, and implementation choices. Otherwise leave recipe types, intermediate assets, formulas, processors, engines, and configuration fields to Cobuild. Add technical instructions only for verified constraints, explaining why; if specifying a recipe type, prefer visual unless the user requests code.
+- Separate observations from hypotheses. Raw settings may be inactive or mode-dependent; ask Cobuild to assess uncertain behavior and reassess assumptions when its findings conflict with them.
+- Keep each turn focused on one outcome, which may span several assets. Split large work into meaningful milestones. After a timeout, inspect saved state and request only remaining work.
+- Verify through direct reads (for example `./datasets.md` or `./dashboards.md`), rather than Cobuild's own report. For library source, give the destination path chosen per `./project-libraries.md`.
+- For a requested Dataiku Agent Skill, use a `name` returned by `list_cobuild_skills` in `skills`; selection applies to one message. Creating a skill alone does not make it selectable in Cobuild.
+- Leave `intelligence_level` unset for Dataiku defaults; specify it only when requested and supported.
+
+For example, ask “Using `orders`, create a monthly sales summary by region, with total revenue and order count,” rather than prescribing Prepare and Group recipes, intermediate datasets, and formulas. Object names here are illustrative; discover actual names.
 
 ## Preferred Tools
 
@@ -73,6 +90,8 @@ Do not use this guide when:
 | Start a new Cobuild conversation for a project | `start_cobuild_conversation` |
 | Discover available Dataiku Agent Skills | `list_cobuild_skills` |
 | Continue a Cobuild conversation | `send_cobuild_message` |
+| Execute a reviewed draft | `approve_cobuild_plan` |
+| Return to Build mode without an attached plan | `detach_cobuild_plan` |
 | Approve or cancel a Cobuild delete confirmation request | `answer_cobuild_confirmation` |
 | Answer a Cobuild question request | `answer_cobuild_question` |
 | Wait for or recover a retained Cobuild operation | `get_cobuild_turn_status` |
