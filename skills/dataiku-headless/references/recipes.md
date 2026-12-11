@@ -43,7 +43,7 @@ A recipe's outputs must fit the surrounding Flow. Inspect input schemas and exis
 | Data prep | Clean, combine, filter, reshape, aggregate, and move data with visual transformations. | [Data prep recipes](./recipes/recipe-types/data-prep-recipes.md) |
 | ML | Generate features, score records, and evaluate model outputs. | [ML recipes](./recipes/recipe-types/ml-recipes.md) |
 | GenAI | Apply LLMs, process documents, populate Knowledge Banks, and evaluate GenAI outputs. | [GenAI recipes](./recipes/recipe-types/genai-recipes.md) |
-| Code | Run explicitly requested Python, R, SQL, Spark, or shell transformations. | [Code recipes](./recipes/recipe-types/code-recipes.md) |
+| Code | Run Python, R, SQL, Spark, or shell transformations. | [Code recipes](./recipes/recipe-types/code-recipes.md) |
 
 ## Shared References
 

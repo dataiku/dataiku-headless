@@ -46,6 +46,8 @@ The purpose of this phase is to inspect the project to be migrated (i.e. the `so
 Create the Dataiku project. If no project key is specified in the user message, create the project using a sensible project key.
 Read the Migration Plan from `<bundle_dir>/migration_v<n>/migration_plan.md` and build the Dataiku project via Cobuild (`./cobuild.md`).
 
+Include the [visual-only rule](#visual-only-rule) in every Cobuild message that plans, revises, or builds a migrated transformation. Say “Use visual recipes only” and let Cobuild choose the specific visual recipes. If the user explicitly requests code, name the exact part where code is allowed and require visual recipes for the rest. Check that any native Cobuild draft respects this constraint before approving it.
+
 Execute the build as a sequence of coherent, independently verifiable units of work — typically one recipe, or one bounded group of related assets, per Cobuild turn. After each unit, inspect and verify the result before instructing the next; never send one monolithic instruction covering the whole flow.
 
 The Build phase must create the Dataiku flow that performs the transformation logic. A locally computed final result that is only uploaded into Dataiku does not satisfy this phase.

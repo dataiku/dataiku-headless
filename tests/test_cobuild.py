@@ -265,6 +265,23 @@ def test_edits_are_opt_in_and_tool_schema_matches(environment):
     assert client.conversation.send_calls == [("do work", False), ("do work", True)]
 
 
+def test_plan_version_requirements_are_advertised():
+    requirement = "Dataiku 14.7.5+ on the 14.7 line, 15.0.2+ on the 15.0 line, or 15.1+"
+
+    async def scenario():
+        send_tool = await cobuild.mcp.get_tool("send_cobuild_message")
+        mode = send_tool.parameters["properties"]["conversation_mode"]
+        assert mode["default"] == "BUILD"
+        assert f"PLAN requires {requirement}" in mode["description"]
+        assert requirement not in send_tool.description
+
+        for name in ("approve_cobuild_plan", "detach_cobuild_plan"):
+            tool = await cobuild.mcp.get_tool(name)
+            assert f"Requires {requirement}" in tool.description
+
+    run(scenario())
+
+
 def test_folder_edit_permissions_are_scoped_to_the_requested_turn(environment):
     client, _ = environment
 

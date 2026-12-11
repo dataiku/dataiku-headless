@@ -466,7 +466,13 @@ async def send_cobuild_message(
     intelligence_level: IntelligenceLevel | None = None,
     conversation_mode: Annotated[
         ConversationMode,
-        Field(description="BUILD by default; PLAN drafts without editing assets."),
+        Field(
+            description=(
+                "BUILD is the default. PLAN drafts without editing assets. "
+                "PLAN requires Dataiku 14.7.5+ on the 14.7 line, "
+                "15.0.2+ on the 15.0 line, or 15.1+."
+            )
+        ),
     ] = "BUILD",
 ) -> str:
     """Ask Cobuild to inspect or build, or draft a plan for complex work."""
@@ -527,7 +533,10 @@ async def approve_cobuild_plan(
     ] = None,
     intelligence_level: IntelligenceLevel | None = None,
 ) -> str:
-    """Approve a reviewed draft and start executing it in Cobuild."""
+    """Approve a reviewed draft and start executing it in Cobuild.
+
+    Requires Dataiku 14.7.5+ on the 14.7 line, 15.0.2+ on the 15.0 line, or 15.1+.
+    """
     conversation_id = _require_non_empty_string(conversation_id, "conversation_id")
     project_key = _require_non_empty_string(project_key, "project_key")
     turn_id = _require_non_empty_string(turn_id, "turn_id")
@@ -573,7 +582,10 @@ async def approve_cobuild_plan(
     },
 )
 async def detach_cobuild_plan(conversation_id: str, project_key: ProjectKey) -> str:
-    """Discard the attached plan and return to Cobuild Build mode."""
+    """Discard the attached plan and return to Cobuild Build mode.
+
+    Requires Dataiku 14.7.5+ on the 14.7 line, 15.0.2+ on the 15.0 line, or 15.1+.
+    """
     conversation_id = _require_non_empty_string(conversation_id, "conversation_id")
     project_key = _require_non_empty_string(project_key, "project_key")
     entry = _require_conversation_entry(conversation_id, project_key)
