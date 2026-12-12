@@ -20,12 +20,11 @@ from typing import Any
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import NotFoundError
-from fastmcp.server.auth import MultiAuth
 from fastmcp.server.dependencies import get_access_token
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from mcp.types import CallToolRequestParams
 
-from .http_auth import IDTokenOIDCProxy, IDTokenVerifier
+from .http_auth import IDTokenOIDCProxy
 from .config import http, request, stdio
 from .instance_policy import (
     INSTANCE_MANAGEMENT_POLICY,
@@ -40,30 +39,17 @@ logger = logging.getLogger("dataiku-mcp")
 DSS_INDEPENDENT_TOOL_TAG = "dss-independent"
 
 
-def _http_auth() -> IDTokenVerifier | MultiAuth:
+def _http_auth() -> IDTokenOIDCProxy:
     auth_settings = http.get_auth_settings()
-    direct_token_verifier = IDTokenVerifier(
-        jwks_uri=auth_settings.jwks_uri,
-        issuer=auth_settings.issuer,
-        audience=auth_settings.required_audience,
-    )
-    interactive_enabled = auth_settings.interactive_login is not None
-    if not interactive_enabled:
-        return direct_token_verifier
-
     server_settings = http.get_server_settings()
-    interactive_settings = auth_settings.interactive_login
     interactive_provider = IDTokenOIDCProxy(
-        config_url=f"{auth_settings.issuer.rstrip('/')}/.well-known/openid-configuration",
-        client_id=interactive_settings.client_id,
-        client_secret=interactive_settings.client_secret,
-        token_verifier=direct_token_verifier,
+        issuer=auth_settings.issuer,
+        client_id=auth_settings.client_id,
+        client_secret=auth_settings.client_secret,
         base_url=server_settings.public_url,
-        verify_id_token=True,
-        forward_resource=False,
     )
     interactive_provider.update_default_scopes(auth_settings.scopes)
-    return MultiAuth(server=interactive_provider, verifiers=direct_token_verifier)
+    return interactive_provider
 
 
 class RequestContextMiddleware(Middleware):

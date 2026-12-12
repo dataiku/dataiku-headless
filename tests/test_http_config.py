@@ -23,7 +23,6 @@ from dataiku_mcp.config import http, request
 from dataiku_mcp.config.models import (
     DSSInstance,
     HTTPAuthConfig,
-    OIDCInteractiveLoginConfig,
     HTTPConfig,
     HTTPDSSInstanceConfig,
     HTTPServerConfig,
@@ -50,12 +49,8 @@ def http_config(monkeypatch, tmp_path):
                 },
                 "auth": {
                     "issuer": "https://idp.example",
-                    "jwks_uri": "https://idp.example/jwks",
-                    "required_audience": "dataiku-mcp",
-                    "interactive_login": {
-                        "client_id": "dataiku-mcp",
-                        "client_secret": "interactive-secret",
-                    },
+                    "client_id": "dataiku-mcp",
+                    "client_secret": "interactive-secret",
                 },
                 "dss_instances": {
                     "sandbox": {
@@ -247,71 +242,28 @@ def test_http_config_rejects_previous_authentication_sections(http_config):
         http.initialize_config()
 
 
-@pytest.mark.parametrize(
-    "public_url",
-    ["https://mcp.example/", "mcp.example", "/mcp", "ftp://mcp.example"],
-)
-def test_direct_bearer_config_preserves_public_url(http_config, public_url):
-    document = json.loads(http_config.read_text())
-    document["server"]["public_url"] = public_url
-    document["auth"].pop("interactive_login")
-    http_config.write_text(json.dumps(document))
-    http.initialize_config()
-
-    assert http.get_server_settings().public_url == public_url
-
-
-def test_http_config_allows_direct_bearer_only(http_config):
-    document = json.loads(http_config.read_text())
-    document["server"].pop("public_url")
-    document["auth"].pop("interactive_login")
-    http_config.write_text(json.dumps(document))
-    http.initialize_config()
-
-    assert http.get_server_settings().public_url == ""
-    assert http.get_auth_settings().interactive_login is None
-
-
 def test_http_config_requires_public_url_for_interactive_login(http_config):
     document = json.loads(http_config.read_text())
     document["server"].pop("public_url")
     http_config.write_text(json.dumps(document))
 
-    with pytest.raises(ValueError, match="server.public_url is required"):
+    with pytest.raises(ValueError, match="public_url"):
         http.initialize_config()
 
 
 def test_http_config_rejects_provider_specific_tenant(http_config):
     document = json.loads(http_config.read_text())
-    document["auth"]["interactive_login"]["tenant_id"] = "tenant-id"
+    document["auth"]["tenant_id"] = "tenant-id"
     http_config.write_text(json.dumps(document))
 
     with pytest.raises(ValueError, match="tenant_id"):
         http.initialize_config()
 
 
-def test_http_config_requires_oidc_audience(http_config):
-    document = json.loads(http_config.read_text())
-    document["auth"].pop("required_audience")
-    http_config.write_text(json.dumps(document))
-
-    with pytest.raises(ValueError, match="required_audience"):
-        http.initialize_config()
-
-
-def test_http_config_rejects_empty_generic_oidc_interactive_login(http_config):
-    document = json.loads(http_config.read_text())
-    document["auth"]["interactive_login"] = {}
-    http_config.write_text(json.dumps(document))
-
-    with pytest.raises(ValueError, match="Field required"):
-        http.initialize_config()
-
-
 @pytest.mark.parametrize("missing", ["client_id", "client_secret"])
 def test_http_config_rejects_partial_oidc_interactive_client(http_config, missing):
     document = json.loads(http_config.read_text())
-    document["auth"]["interactive_login"].pop(missing)
+    document["auth"].pop(missing)
     http_config.write_text(json.dumps(document))
 
     with pytest.raises(ValueError, match="Field required"):
@@ -349,7 +301,7 @@ def test_http_config_does_not_coerce_types(http_config, path, value):
 def test_http_config_validation_errors_do_not_expose_secrets(http_config):
     document = json.loads(http_config.read_text())
     secret = "do-not-print-this-secret"
-    document["auth"]["interactive_login"]["client_secret"] = [secret]
+    document["auth"]["client_secret"] = [secret]
     http_config.write_text(json.dumps(document))
 
     with pytest.raises(ValueError) as exc_info:
@@ -371,12 +323,8 @@ def test_oidc_http_config_example_is_valid(monkeypatch):
     )
     assert http.get_auth_settings() == HTTPAuthConfig(
         issuer="https://idp.example/oauth2/mcp",
-        jwks_uri="https://idp.example/oauth2/mcp/keys",
-        required_audience="dataiku-mcp",
-        interactive_login=OIDCInteractiveLoginConfig(
-            client_id="dataiku-mcp",
-            client_secret="replace-with-secret",
-        ),
+        client_id="dataiku-mcp",
+        client_secret="replace-with-secret",
     )
     instances, selections = http.get_instances_and_selections()
     assert isinstance(http._load_config(), HTTPConfig)
@@ -433,24 +381,6 @@ def test_http_user_selection_rejects_invalid_identity_without_saving(
         http.set_user_selection(issuer, subject, "prod")
 
     assert http_config.read_text() == original
-
-
-def test_direct_bearer_config_remains_minimal_when_selection_is_saved(http_config):
-    document = json.loads(http_config.read_text())
-    document["server"].pop("public_url")
-    document["auth"].pop("interactive_login")
-    http_config.write_text(json.dumps(document))
-    http.initialize_config()
-
-    identity = request.bind_http_identity("https://idp.example", "alice")
-    try:
-        request.set_current_instance("prod")
-    finally:
-        request.reset_http_identity(identity)
-
-    saved = json.loads(http_config.read_text())
-    assert "public_url" not in saved["server"]
-    assert "interactive_login" not in saved["auth"]
 
 
 def test_stale_http_selection_can_be_replaced(http_config):
@@ -580,7 +510,16 @@ def test_http_selection_rejects_instance_removed_after_startup(http_config):
 
 
 @pytest.mark.parametrize(
-    "field", ["delegation", "required_scope", "token_type", "tenant_id"]
+    "field",
+    [
+        "delegation",
+        "required_scope",
+        "token_type",
+        "tenant_id",
+        "jwks_uri",
+        "required_audience",
+        "interactive_login",
+    ],
 )
 def test_http_auth_rejects_removed_fields(http_config, field):
     document = json.loads(http_config.read_text())
@@ -590,17 +529,39 @@ def test_http_auth_rejects_removed_fields(http_config, field):
         http.initialize_config()
 
 
-def test_interactive_audience_must_identify_login_client(http_config):
-    document = json.loads(http_config.read_text())
-    document["auth"]["required_audience"] = "some-other-app"
-    http_config.write_text(json.dumps(document))
-    with pytest.raises(ValueError, match="must match the interactive client_id"):
-        http.initialize_config()
-
-
 def test_interactive_login_requires_openid_scope(http_config):
     document = json.loads(http_config.read_text())
     document["auth"]["scopes"] = ["email"]
     http_config.write_text(json.dumps(document))
     with pytest.raises(ValueError, match="must include openid"):
+        http.initialize_config()
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("client_id", None),
+        ("client_secret", "omit"),
+        ("public_url", ""),
+        ("public_url", None),
+    ],
+)
+def test_oauth_session_configuration_is_mandatory(http_config, field, value):
+    document = json.loads(http_config.read_text())
+    section = document["server"] if field == "public_url" else document["auth"]
+    if value == "omit":
+        section.pop(field)
+    else:
+        section[field] = value
+    http_config.write_text(json.dumps(document))
+    with pytest.raises(ValueError, match=field):
+        http.initialize_config()
+
+
+@pytest.mark.parametrize("field", ["issuer", "client_id", "client_secret"])
+def test_oidc_credentials_are_required(http_config, field):
+    document = json.loads(http_config.read_text())
+    document["auth"].pop(field)
+    http_config.write_text(json.dumps(document))
+    with pytest.raises(ValueError, match=field):
         http.initialize_config()

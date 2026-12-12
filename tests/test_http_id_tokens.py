@@ -126,16 +126,18 @@ def proxy(monkeypatch, signing_keys):
         jwks_uri="https://idp.example/keys",
     )
     monkeypatch.setattr(
-        IDTokenOIDCProxy, "get_oidc_configuration", lambda *args, **kwargs: config
+        OIDCConfiguration, "get_oidc_configuration", lambda *args, **kwargs: config
     )
+
+    async def verification_key(self, token):
+        return signing_keys[1]
+
+    monkeypatch.setattr(IDTokenVerifier, "_get_verification_key", verification_key)
     provider = IDTokenOIDCProxy(
-        config_url="https://idp.example/.well-known/openid-configuration",
+        issuer="https://idp.example",
         client_id="login-client",
         client_secret="test-secret",
         base_url="https://mcp.example",
-        token_verifier=verifier(signing_keys),
-        verify_id_token=True,
-        forward_resource=False,
         client_storage=MemoryStore(),
         jwt_signing_key="test-session-signing-key",
     )
@@ -289,3 +291,127 @@ def test_login_requests_configured_identity_scopes_without_mutating_client_param
     asyncio.run(proxy.authorize(SimpleNamespace(client_id="agent"), params))
     assert captured == [["openid", "email", "profile"]]
     assert params.scopes == ["email"]
+
+
+def test_http_boundary_accepts_only_headless_sessions(proxy, signing_keys):
+    import httpx
+    from fastmcp import FastMCP
+
+    async def run():
+        app = FastMCP("auth-boundary", auth=proxy).http_app(
+            path="/mcp", stateless_http=True, json_response=True
+        )
+        async with app.router.lifespan_context(app):
+            token = signed_token(signing_keys)
+            session = await store_session(proxy, token)
+            body = {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {},
+                    "clientInfo": {"name": "test", "version": "1"},
+                },
+            }
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="https://mcp.example"
+            ) as client:
+                headers = {"Accept": "application/json, text/event-stream"}
+                expired_session = proxy.jwt_issuer.issue_access_token(
+                    client_id="agent",
+                    scopes=["openid", "email"],
+                    jti="session",
+                    expires_in=-10,
+                )
+                missing_session = proxy.jwt_issuer.issue_access_token(
+                    client_id="agent", scopes=["openid", "email"], jti="missing-session"
+                )
+                for rejected in (
+                    None,
+                    token,
+                    "invalid-session",
+                    expired_session,
+                    missing_session,
+                ):
+                    auth = {"Authorization": f"Bearer {rejected}"} if rejected else {}
+                    response = await client.post(
+                        "/mcp", json=body, headers={**headers, **auth}
+                    )
+                    assert response.status_code == 401
+                response = await client.post(
+                    "/mcp",
+                    json=body,
+                    headers={**headers, "Authorization": f"Bearer {session}"},
+                )
+                assert response.status_code == 200, response.text
+                assert (
+                    response.json()["result"]["serverInfo"]["name"] == "auth-boundary"
+                )
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "issuer",
+    [
+        "https://accounts.google.com",
+        "https://login.microsoftonline.com/tenant/v2.0",
+        "https://org.okta.com",
+        "https://auth.example/realms/headless",
+    ],
+)
+def test_discovery_builds_id_verifier_once(monkeypatch, issuer):
+    calls = []
+
+    def discovery(url, **kwargs):
+        calls.append(str(url))
+        return OIDCConfiguration(
+            strict=False,
+            issuer=issuer,
+            jwks_uri=f"{issuer}/keys",
+            authorization_endpoint=f"{issuer}/authorize",
+            token_endpoint=f"{issuer}/token",
+        )
+
+    monkeypatch.setattr(OIDCConfiguration, "get_oidc_configuration", discovery)
+    proxy = IDTokenOIDCProxy(
+        issuer=issuer,
+        client_id="login-client",
+        client_secret="test-secret",
+        base_url="https://mcp.example",
+        client_storage=MemoryStore(),
+    )
+    assert calls == [f"{issuer}/.well-known/openid-configuration"]
+    assert isinstance(proxy._token_validator, IDTokenVerifier)
+    assert proxy._token_validator.issuer == issuer
+    assert proxy._token_validator.audience == "login-client"
+    assert proxy._token_validator.jwks_uri == f"{issuer}/keys"
+
+
+@pytest.mark.parametrize("failure", ["issuer", "jwks", "endpoint", "unavailable"])
+def test_discovery_fails_closed(monkeypatch, failure):
+    def discovery(url, **kwargs):
+        if failure == "unavailable":
+            raise ValueError("discovery unavailable")
+        return OIDCConfiguration(
+            strict=False,
+            issuer="https://other.example"
+            if failure == "issuer"
+            else "https://idp.example",
+            jwks_uri=None if failure == "jwks" else "https://idp.example/keys",
+            authorization_endpoint=None
+            if failure == "endpoint"
+            else "https://idp.example/authorize",
+            token_endpoint="https://idp.example/token",
+        )
+
+    monkeypatch.setattr(OIDCConfiguration, "get_oidc_configuration", discovery)
+    with pytest.raises(ValueError):
+        IDTokenOIDCProxy(
+            issuer="https://idp.example",
+            client_id="login-client",
+            client_secret="test-secret",
+            base_url="https://mcp.example",
+            client_storage=MemoryStore(),
+        )

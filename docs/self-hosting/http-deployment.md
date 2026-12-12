@@ -16,15 +16,12 @@ maps its identity claim to an existing user, and applies that user's permissions
 There is no OBO/RFC 8693 exchange, token-type selector, or Dataiku API key in HTTP
 configuration. Headless does not sign new Dataiku credentials.
 
-Two client modes are available:
-
-- **Interactive login:** FastMCP handles client-facing OAuth, consent, PKCE, and
-  sessions. The agent holds a Headless session credential; Headless resolves it to
-  the provider ID token on each request. The provider access token is not forwarded.
-- **Direct bearer:** a custom caller obtains an ID token for the configured OAuth
-  client and sends it as `Authorization: Bearer <id-token>` on every request.
-  This is an explicit ID-token authentication contract, not the standard MCP
-  access-token acquisition flow. Do not assume arbitrary clients support it.
+Clients authenticate through Headless's OAuth login flow. FastMCP handles consent,
+PKCE, and sessions. The agent holds a Headless-issued MCP access token; Headless
+resolves it to the provider ID token on each request. The provider access token is
+not forwarded. Independently obtained provider ID tokens are not accepted at the
+MCP endpoint, even if their signature and audience are valid. Custom clients must
+also complete Headless's OAuth flow.
 
 Headless checks the provider signature, issuer, OAuth client audience, subject,
 issued-at time, and expiry. The verifier currently uses RS256; configure the
@@ -91,13 +88,12 @@ Configure OIDC authentication:
   },
   "auth": {
     "issuer": "https://idp.example",
-    "jwks_uri": "https://idp.example/keys",
-    "required_audience": "your-login-client-id",
-    "scopes": ["openid", "email"],
-    "interactive_login": {
-      "client_id": "your-login-client-id",
-      "client_secret": "replace-with-secret"
-    }
+    "scopes": [
+      "openid",
+      "email"
+    ],
+    "client_id": "your-login-client-id",
+    "client_secret": "replace-with-secret"
   },
   "dss_instances": {
     "prod": {
@@ -109,14 +105,17 @@ Configure OIDC authentication:
 }
 ```
 
-`required_audience` must equal the interactive client ID. Discovery is loaded from
-`<issuer>/.well-known/openid-configuration`. `scopes` defaults to `openid email`;
-include `openid` for interactive login and add `profile` or provider-supported
-refresh scopes if needed. No token API-scope requirement is configured.
+`client_id` is also the required ID-token audience. Headless loads discovery from
+`<issuer>/.well-known/openid-configuration`, requires the discovered issuer to
+exactly match the configured issuer, and obtains the signing-key URL from its
+`jwks_uri`. Missing metadata, issuer mismatch, or discovery failure prevents
+startup. There is no separately configured audience or signing-key URL.
 
-For direct bearer, omit `interactive_login` and optionally `server.public_url`;
-keep the expected OAuth client audience explicit. Direct bearer requires issuer, JWKS URL, and expected client audience, without
-interactive client credentials.
+`scopes` defaults to `openid email` and must include `openid`. Add `profile` or
+provider-supported refresh scopes if needed. No token API-scope requirement is
+configured. `client_id`, `client_secret`, and `server.public_url` are required.
+Every HTTP client obtains a Headless session through OAuth; there is no direct
+provider-token mode.
 
 Settings load at startup; restart after editing them. Start `user_selections` empty;
 Headless persists user selections as they switch instances. This file-backed state
@@ -157,15 +156,15 @@ old plugin installation. Authenticate the `dku` server when prompted.
 The renderer does not modify this stdio-first source checkout or copy Dataiku
 credentials, OAuth secrets, or the HTTP deployment configuration. Keep only one
 Dataiku MCP server enabled in each client: disable the public stdio plugin before
-installing this interactive-OAuth HTTP plugin. Direct-bearer clients are configured
-through their custom or managed harness instead.
+installing this interactive-OAuth HTTP plugin.
 
 ## Identity-provider setup
 
 All examples use a confidential OIDC web application, authorization-code login,
 and the callback above. The snippets below illustrate selected **ID-token claims**,
 not complete tokens; actual tokens must include valid signatures and timestamps.
-Use the provider's discovery document for the exact signing-key URL.
+Headless discovers the signing-key URL automatically. Use the provider's discovery
+document to obtain the same URL when configuring JWT trust in Dataiku.
 
 ### Google
 
@@ -173,8 +172,7 @@ Create a Web application OAuth client in Google Auth Platform, configure its
 consent/audience settings, and register the callback. Configure OIDC with:
 
 - `issuer`: `https://accounts.google.com`
-- `jwks_uri`: `https://www.googleapis.com/oauth2/v3/certs`
-- `required_audience` and interactive `client_id`: your `*.apps.googleusercontent.com` ID
+- `client_id`: your `*.apps.googleusercontent.com` ID
 - `scopes`: `["openid", "email"]`
 
 ```json
@@ -195,17 +193,17 @@ or OBO permission to configure. Use the same OIDC model:
 ```json
 {
   "issuer": "https://login.microsoftonline.com/TENANT-ID/v2.0",
-  "jwks_uri": "https://login.microsoftonline.com/TENANT-ID/discovery/v2.0/keys",
-  "required_audience": "LOGIN-APP-ID",
-  "scopes": ["openid", "email", "profile"],
-  "interactive_login": {
-    "client_id": "LOGIN-APP-ID",
-    "client_secret": "replace-with-secret"
-  }
+  "scopes": [
+    "openid",
+    "email",
+    "profile"
+  ],
+  "client_id": "LOGIN-APP-ID",
+  "client_secret": "replace-with-secret"
 }
 ```
 
-Substitute your actual tenant ID in both URLs. The ID-token
+Substitute your actual tenant ID in the issuer URL. The ID-token
 `aud` is the **login app's client ID**, not a Dataiku API or Microsoft Graph ID.
 
 ```json
@@ -222,8 +220,8 @@ provision the mapping explicitly. See [Entra ID-token claims](https://learn.micr
 
 Create an OIDC Web Application and use the built-in **org authorization server**
 for this identity-only setup. Configure OIDC with issuer
-`https://YOUR-ORG.okta.com`, JWKS `https://YOUR-ORG.okta.com/oauth2/v1/keys`, and the
-web application's client ID as audience. Request `openid email profile` as needed.
+`https://YOUR-ORG.okta.com`, the web application's client ID, and its secret. Signing keys are discovered
+automatically. Request `openid email profile` as needed.
 
 ```json
 {"iss":"https://YOUR-ORG.okta.com","aud":"LOGIN-CLIENT-ID","sub":"00u-example-user","email":"alice@example.com"}
@@ -231,7 +229,7 @@ web application's client ID as audience. Request `openid email profile` as neede
 
 No custom authorization server/API Access Management is needed just to obtain an
 OIDC ID token. If your organization already uses a custom authorization server,
-use its exact issuer and discovered JWKS instead. Org-server **access tokens** are
+use its exact issuer instead. Org-server **access tokens** are
 for Okta, must be treated as opaque, and are not forwarded even if they look like
 JWTs. See [Okta authorization servers](https://developer.okta.com/docs/concepts/auth-servers/).
 
@@ -239,9 +237,7 @@ JWTs. See [Okta authorization servers](https://developer.okta.com/docs/concepts/
 
 Create a confidential OpenID Connect client, enable Standard Flow, and register
 the callback. Use OIDC with issuer
-`https://auth.example/realms/REALM`, JWKS
-`https://auth.example/realms/REALM/protocol/openid-connect/certs`, and the login
-client ID as audience. Include the appropriate `email`/`profile` client scopes and
+`https://auth.example/realms/REALM`, the login client ID, and its secret. Signing keys are discovered automatically. Include the appropriate `email`/`profile` client scopes and
 mappers when those claims are used for Dataiku mapping.
 
 ```json

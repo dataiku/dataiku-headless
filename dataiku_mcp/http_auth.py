@@ -65,6 +65,39 @@ class IDTokenOIDCProxy(OIDCProxy):
     These hooks are exercised against both supported FastMCP lockfiles.
     """
 
+    def __init__(self, *, issuer: str, **kwargs):
+        self._expected_issuer = issuer
+        super().__init__(
+            config_url=f"{issuer.rstrip('/')}/.well-known/openid-configuration",
+            verify_id_token=True,
+            forward_resource=False,
+            **kwargs,
+        )
+
+    def get_oidc_configuration(self, config_url, strict, timeout_seconds):
+        metadata = super().get_oidc_configuration(config_url, strict, timeout_seconds)
+        if str(metadata.issuer) != self._expected_issuer:
+            raise ValueError("OIDC discovery issuer does not match configured issuer")
+        if not metadata.jwks_uri:
+            raise ValueError("OIDC discovery must supply jwks_uri")
+        return metadata
+
+    def get_token_verifier(
+        self,
+        *,
+        algorithm=None,
+        audience=None,
+        required_scopes=None,
+        timeout_seconds=None,
+    ):
+        return IDTokenVerifier(
+            jwks_uri=str(self.oidc_config.jwks_uri),
+            issuer=self._expected_issuer,
+            audience=audience,
+            algorithm=algorithm,
+            required_scopes=required_scopes,
+        )
+
     async def authorize(
         self, client: OAuthClientInformationFull, params: AuthorizationParams
     ) -> str:

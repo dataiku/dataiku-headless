@@ -115,20 +115,14 @@ class HTTPServerConfig(_StrictConfigModel):
     host: NonEmptyString
     port: int
     path: NonEmptyString
-    public_url: str = ""
-
-
-class OIDCInteractiveLoginConfig(_StrictConfigModel):
-    client_id: NonEmptyString
-    client_secret: NonEmptyString = Field(repr=False)
+    public_url: NonEmptyString
 
 
 class HTTPAuthConfig(_StrictConfigModel):
     issuer: NonEmptyString
-    jwks_uri: NonEmptyString
-    required_audience: NonEmptyString
+    client_id: NonEmptyString
+    client_secret: NonEmptyString = Field(repr=False)
     scopes: list[NonEmptyString] = Field(default_factory=lambda: ["openid", "email"])
-    interactive_login: OIDCInteractiveLoginConfig | None = None
 
 
 class HTTPDSSInstanceConfig(_DSSInstanceConfig):
@@ -154,17 +148,6 @@ class HTTPConfig(_StrictConfigModel):
 
     @model_validator(mode="after")
     def validate_provider_configuration(self) -> "HTTPConfig":
-        interactive_login_enabled = self.auth.interactive_login is not None
-        if interactive_login_enabled and not self.server.public_url:
-            raise ValueError(
-                "server.public_url is required when auth.interactive_login is enabled"
-            )
-
-        if interactive_login_enabled:
-            if self.auth.required_audience != self.auth.interactive_login.client_id:
-                raise ValueError(
-                    "required_audience must match the interactive client_id"
-                )
-        if interactive_login_enabled and "openid" not in self.auth.scopes:
+        if "openid" not in self.auth.scopes:
             raise ValueError("auth.scopes must include openid for interactive login")
         return self

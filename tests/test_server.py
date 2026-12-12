@@ -24,7 +24,6 @@ import dataiku_mcp.server as server
 from dataiku_mcp.config import http, stdio
 from dataiku_mcp.config.models import (
     HTTPAuthConfig,
-    OIDCInteractiveLoginConfig,
     HTTPServerConfig,
 )
 
@@ -35,15 +34,6 @@ def _server_settings():
         port=8000,
         path="/mcp",
         public_url="https://mcp.example",
-    )
-
-
-def _generic_auth_settings(interactive_login=None):
-    return HTTPAuthConfig(
-        issuer="https://idp.example",
-        jwks_uri="https://idp.example/jwks",
-        required_audience="dataiku-mcp",
-        interactive_login=interactive_login,
     )
 
 
@@ -121,53 +111,25 @@ def test_run_http_server_uses_streamable_http(monkeypatch):
         ),
     ],
 )
-@pytest.mark.parametrize("interactive", [False, True])
-def test_http_auth_validates_id_tokens_and_optionally_proxies_login(
-    monkeypatch, interactive, issuer, jwks_uri
-):
-    settings = _generic_auth_settings(
-        OIDCInteractiveLoginConfig(client_id="dataiku-mcp", client_secret="secret")
-        if interactive
-        else None
+def test_http_auth_always_uses_oidc_login(monkeypatch, issuer, jwks_uri):
+    settings = HTTPAuthConfig(
+        issuer=issuer, client_id="dataiku-mcp", client_secret="secret"
     )
-    settings = settings.model_copy(update={"issuer": issuer, "jwks_uri": jwks_uri})
     monkeypatch.setattr(http, "get_auth_settings", lambda: settings)
     monkeypatch.setattr(http, "get_server_settings", _server_settings)
     calls = {}
-    verifier = object()
     proxy = SimpleNamespace(
         update_default_scopes=lambda scopes: calls.update(scopes=scopes)
     )
     monkeypatch.setattr(
-        server,
-        "IDTokenVerifier",
-        lambda **kwargs: calls.update(verifier=kwargs) or verifier,
-    )
-    monkeypatch.setattr(
         server, "IDTokenOIDCProxy", lambda **kwargs: calls.update(proxy=kwargs) or proxy
     )
-    monkeypatch.setattr(
-        server, "MultiAuth", lambda **kwargs: calls.update(multi=kwargs) or "combined"
-    )
     result = server._http_auth()
-    assert calls["verifier"] == dict(
-        jwks_uri=settings.jwks_uri,
+    assert result is proxy
+    assert calls["proxy"] == dict(
         issuer=settings.issuer,
-        audience=settings.required_audience,
+        client_id=settings.client_id,
+        client_secret="secret",
+        base_url="https://mcp.example",
     )
-    if interactive:
-        assert result == "combined"
-        assert calls["proxy"] == dict(
-            config_url=f"{settings.issuer}/.well-known/openid-configuration",
-            client_id=settings.required_audience,
-            client_secret="secret",
-            token_verifier=verifier,
-            base_url="https://mcp.example",
-            verify_id_token=True,
-            forward_resource=False,
-        )
-        assert calls["scopes"] == ["openid", "email"]
-        assert calls["multi"] == dict(server=proxy, verifiers=verifier)
-    else:
-        assert result is verifier
-        assert "proxy" not in calls
+    assert calls["scopes"] == ["openid", "email"]

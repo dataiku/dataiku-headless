@@ -7,16 +7,12 @@
   },
   "auth": {
     "issuer": "https://idp.example/oauth2/mcp",
-    "jwks_uri": "https://idp.example/oauth2/mcp/keys",
-    "required_audience": "dataiku-mcp",
-    "interactive_login": {
-      "client_id": "dataiku-mcp",
-      "client_secret": "replace-with-secret"
-    },
     "scopes": [
       "openid",
       "email"
-    ]
+    ],
+    "client_id": "dataiku-mcp",
+    "client_secret": "replace-with-secret"
   },
   "dss_instances": {
     "prod": {
