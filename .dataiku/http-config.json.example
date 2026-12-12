@@ -12,7 +12,8 @@
       "email"
     ],
     "client_id": "dataiku-mcp",
-    "client_secret": "replace-with-secret"
+    "client_secret": "replace-with-secret",
+    "extra_authorize_params": {}
   },
   "dss_instances": {
     "prod": {

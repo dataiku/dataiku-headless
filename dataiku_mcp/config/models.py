@@ -23,6 +23,7 @@ from pydantic import (
     Field,
     StringConstraints,
     model_validator,
+    field_validator,
 )
 
 
@@ -118,11 +119,42 @@ class HTTPServerConfig(_StrictConfigModel):
     public_url: NonEmptyString
 
 
+# These fields belong to the OAuth/OIDC transaction, not provider customization.
+_RESERVED_AUTHORIZE_PARAMS = frozenset(
+    {
+        "client_id",
+        "client_secret",
+        "redirect_uri",
+        "response_type",
+        "response_mode",
+        "scope",
+        "state",
+        "nonce",
+        "code_challenge",
+        "code_challenge_method",
+        "code_verifier",
+        "resource",
+        "request",
+        "request_uri",
+    }
+)
+
+
 class HTTPAuthConfig(_StrictConfigModel):
     issuer: NonEmptyString
     client_id: NonEmptyString
     client_secret: NonEmptyString = Field(repr=False)
     scopes: list[NonEmptyString] = Field(default_factory=lambda: ["openid", "email"])
+    extra_authorize_params: dict[NonEmptyString, str] = Field(default_factory=dict)
+
+    @field_validator("extra_authorize_params")
+    @classmethod
+    def validate_extra_authorize_params(cls, params: dict[str, str]) -> dict[str, str]:
+        if _RESERVED_AUTHORIZE_PARAMS.intersection(params):
+            raise ValueError(
+                "extra_authorize_params cannot override OAuth/OIDC transaction parameters"
+            )
+        return params
 
 
 class HTTPDSSInstanceConfig(_DSSInstanceConfig):

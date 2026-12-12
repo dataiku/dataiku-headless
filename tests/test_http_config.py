@@ -565,3 +565,54 @@ def test_oidc_credentials_are_required(http_config, field):
     http_config.write_text(json.dumps(document))
     with pytest.raises(ValueError, match=field):
         http.initialize_config()
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "client_id",
+        "client_secret",
+        "redirect_uri",
+        "response_type",
+        "response_mode",
+        "scope",
+        "state",
+        "nonce",
+        "code_challenge",
+        "code_challenge_method",
+        "code_verifier",
+        "resource",
+        "request",
+        "request_uri",
+    ],
+)
+def test_authorization_extras_cannot_override_transaction_fields(http_config, key):
+    document = json.loads(http_config.read_text())
+    document["auth"]["extra_authorize_params"] = {key: "do-not-expose-this-value"}
+    http_config.write_text(json.dumps(document))
+    with pytest.raises(ValueError, match="cannot override") as error:
+        http.initialize_config()
+    assert "do-not-expose-this-value" not in str(error.value)
+
+
+@pytest.mark.parametrize("value", [True, 1, None, ["offline"], {"value": "offline"}])
+def test_authorization_extras_require_strings(http_config, value):
+    document = json.loads(http_config.read_text())
+    document["auth"]["extra_authorize_params"] = {"access_type": value}
+    http_config.write_text(json.dumps(document))
+    with pytest.raises(ValueError):
+        http.initialize_config()
+
+
+def test_authorization_extras_default_and_selection_persistence(http_config):
+    http.initialize_config()
+    assert http.get_auth_settings().extra_authorize_params == {}
+    document = json.loads(http_config.read_text())
+    params = {"access_type": "offline", "prompt": "consent"}
+    document["auth"]["extra_authorize_params"] = params
+    http_config.write_text(json.dumps(document))
+    http.initialize_config()
+    http.set_user_selection("https://idp.example", "alice", "prod")
+    http.set_settings_path(http_config)
+    http.initialize_config()
+    assert http.get_auth_settings().extra_authorize_params == params

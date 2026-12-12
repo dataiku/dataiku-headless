@@ -111,9 +111,15 @@ def test_run_http_server_uses_streamable_http(monkeypatch):
         ),
     ],
 )
-def test_http_auth_always_uses_oidc_login(monkeypatch, issuer, jwks_uri):
+@pytest.mark.parametrize(
+    "extra_params", [{}, {"access_type": "offline", "prompt": "consent"}]
+)
+def test_http_auth_always_uses_oidc_login(monkeypatch, issuer, jwks_uri, extra_params):
     settings = HTTPAuthConfig(
-        issuer=issuer, client_id="dataiku-mcp", client_secret="secret"
+        issuer=issuer,
+        client_id="dataiku-mcp",
+        client_secret="secret",
+        extra_authorize_params=extra_params,
     )
     monkeypatch.setattr(http, "get_auth_settings", lambda: settings)
     monkeypatch.setattr(http, "get_server_settings", _server_settings)
@@ -131,5 +137,6 @@ def test_http_auth_always_uses_oidc_login(monkeypatch, issuer, jwks_uri):
         client_id=settings.client_id,
         client_secret="secret",
         base_url="https://mcp.example",
+        extra_authorize_params=extra_params,
     )
     assert calls["scopes"] == ["openid", "email"]

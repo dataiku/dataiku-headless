@@ -117,6 +117,22 @@ configured. `client_id`, `client_secret`, and `server.public_url` are required.
 Every HTTP client obtains a Headless session through OAuth; there is no direct
 provider-token mode.
 
+`extra_authorize_params` is an optional string-to-string object, empty by default.
+It adds provider-specific parameters only to the upstream authorization URL, not
+to token/refresh requests or MCP client callbacks. For example:
+
+```json
+"extra_authorize_params": {
+  "access_type": "offline"
+}
+```
+
+Use `scopes` for scope requests. The following protocol-controlled keys are
+rejected: `client_id`, `client_secret`, `redirect_uri`, `response_type`,
+`response_mode`, `scope`, `state`, `nonce`, `code_challenge`,
+`code_challenge_method`, `code_verifier`, `resource`, `request`, and `request_uri`.
+Use string values even for provider parameters that represent booleans.
+
 Settings load at startup; restart after editing them. Start `user_selections` empty;
 Headless persists user selections as they switch instances. This file-backed state
 supports **one server process**. `configure_instance` and `delete_instance` are
@@ -247,6 +263,47 @@ mappers when those claims are used for Dataiku mapping.
 The ID token normally targets the login client. Access-token audience mappers,
 lightweight access tokens, and token-exchange settings are not needed for this
 ID-token flow. See [Keycloak OIDC clients and client scopes](https://www.keycloak.org/docs/latest/server_admin/).
+
+## Refresh access and consent
+
+Headless already supports renewing provider credentials when a refresh token is
+available. Obtaining that refresh token is a separate step during initial login:
+requesting `openid email` alone does not universally request refresh access.
+There is no automatic offline-access request or forced re-consent.
+
+| Provider | Administrator configuration |
+| --- | --- |
+| Google | Add `"extra_authorize_params": {"access_type": "offline"}`. |
+| Entra v2 | Include `offline_access` in `scopes`, alongside `openid` and needed identity scopes. |
+| Okta | Include `offline_access` in `scopes` and enable Refresh Token as an allowed application grant. |
+| Keycloak | Normal refresh follows session policy. Requesting `offline_access` asks for an offline token with different session/logout semantics; it is not required merely for ordinary session refresh. |
+
+For Google, a previously approved grant or lost refresh token may require deliberate
+re-consent. Administrators can temporarily configure:
+
+```json
+"extra_authorize_params": {
+  "access_type": "offline",
+  "prompt": "consent"
+}
+```
+
+A configured `prompt` applies to every authorization request until removed and the
+service restarted. It is not a one-time automatic recovery mechanism. Google may
+not return a refresh token on every login; persist issued refresh credentials.
+Provider consent is distinct from FastMCP's consent identifying the MCP client.
+
+See [Google refresh tokens and re-consent](https://developers.google.com/identity/openid-connect/openid-connect#refresh-tokens),
+[Entra offline access](https://learn.microsoft.com/en-us/entra/identity-platform/scopes-oidc#the-offline_access-scope),
+[Okta refresh-token configuration](https://developer.okta.com/docs/guides/refresh-tokens/main/),
+and [Keycloak offline access](https://www.keycloak.org/docs/latest/server_admin/index.html#_offline-access).
+
+The provider controls issuance, expiry, rotation, and revocation. Configuration is
+a request, not a guarantee of refresh access. Headless uses FastMCP's existing
+renewal and rotation handling; this does not add a token-exchange service or extend
+any token lifetime. Missing, revoked, or unusable refresh credentials require
+reauthentication. Renewing an access token alone cannot replace an expired ID
+token: Headless must obtain and validate a renewed ID token before calling Dataiku.
 
 ## Configure Dataiku JWT trust and user mapping
 

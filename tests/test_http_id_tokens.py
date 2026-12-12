@@ -140,6 +140,7 @@ def proxy(monkeypatch, signing_keys):
         base_url="https://mcp.example",
         client_storage=MemoryStore(),
         jwt_signing_key="test-session-signing-key",
+        extra_authorize_params={"access_type": "offline", "prompt": "consent"},
     )
     provider.set_mcp_path("/mcp")
     return provider
@@ -185,7 +186,7 @@ def test_session_resolves_to_exact_id_token_and_its_expiry(proxy, signing_keys):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("replacement", ["valid", "missing", "expired"])
+@pytest.mark.parametrize("replacement", ["valid", "missing", "expired", "failed"])
 def test_expired_id_token_refreshes_even_when_access_token_is_not_expired(
     proxy, signing_keys, monkeypatch, replacement
 ):
@@ -195,7 +196,14 @@ def test_expired_id_token_refreshes_even_when_access_token_is_not_expired(
     async def client():
         async def refresh_token(**kwargs):
             calls.append(kwargs)
-            response = dict(access_token="new-access-token", expires_in=3600)
+            assert "access_type" not in kwargs and "prompt" not in kwargs
+            if replacement == "failed":
+                raise ValueError("refresh revoked")
+            response = dict(
+                access_token="new-access-token",
+                expires_in=3600,
+                refresh_token="rotated-refresh",
+            )
             if replacement != "missing":
                 response["id_token"] = signed_token(
                     signing_keys,
@@ -216,6 +224,8 @@ def test_expired_id_token_refreshes_even_when_access_token_is_not_expired(
             assert verified is not None
             assert verified.token != "new-access-token"
             assert verified.claims["sub"] == "alice"
+            stored = await proxy._upstream_token_store.get(key="upstream")
+            assert stored.refresh_token == "rotated-refresh"
         else:
             assert verified is None
         assert len(calls) == 1
@@ -234,8 +244,9 @@ def test_missing_or_malformed_id_token_does_not_fall_back_to_access_token(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("refresh", [False, True])
 def test_authorization_code_session_keeps_provider_id_token_server_side(
-    proxy, signing_keys
+    proxy, signing_keys, refresh
 ):
     async def run():
         token = signed_token(signing_keys)
@@ -254,11 +265,15 @@ def test_authorization_code_session_keeps_provider_id_token_server_side(
             expires_at=time.time() + 60,
             created_at=time.time(),
         )
+        if refresh:
+            code.idp_tokens["refresh_token"] = "provider-refresh"
         await proxy._code_store.put(key=code.code, value=code)
         result = await proxy.exchange_authorization_code(
             SimpleNamespace(client_id="agent"),
             SimpleNamespace(code=code.code, scopes=code.scopes),
         )
+        assert bool(result.refresh_token) is refresh
+        assert result.refresh_token != "provider-refresh"
         assert result.access_token not in {token, "opaque-access-token"}
         verified = await proxy.load_access_token(result.access_token)
         assert verified.token == token
@@ -415,3 +430,32 @@ def test_discovery_fails_closed(monkeypatch, failure):
             base_url="https://mcp.example",
             client_storage=MemoryStore(),
         )
+
+
+def test_authorization_extras_only_reach_upstream_login_url(proxy):
+    from urllib.parse import parse_qs, urlsplit
+
+    params = parse_qs(
+        urlsplit(
+            proxy._build_upstream_authorize_url(
+                "transaction-state",
+                {
+                    "scopes": ["openid", "email"],
+                    "proxy_code_verifier": "pkce-secret",
+                    "resource": "https://mcp.example/mcp",
+                    "client_redirect_uri": "http://localhost/callback",
+                },
+            )
+        ).query
+    )
+    assert params["access_type"] == ["offline"]
+    assert params["prompt"] == ["consent"]
+    assert params["state"] == ["transaction-state"]
+    assert params["scope"] == ["openid email"]
+    assert params["client_id"] == ["login-client"]
+    assert params["redirect_uri"] == ["https://mcp.example/auth/callback"]
+    assert params["response_type"] == ["code"]
+    assert params["code_challenge_method"] == ["S256"]
+    assert params["code_challenge"] and params["code_challenge"] != ["pkce-secret"]
+    assert "resource" not in params
+    assert proxy._extra_token_params == {}

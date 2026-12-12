@@ -47,6 +47,7 @@ def _http_auth() -> IDTokenOIDCProxy:
         client_id=auth_settings.client_id,
         client_secret=auth_settings.client_secret,
         base_url=server_settings.public_url,
+        extra_authorize_params=auth_settings.extra_authorize_params,
     )
     interactive_provider.update_default_scopes(auth_settings.scopes)
     return interactive_provider
