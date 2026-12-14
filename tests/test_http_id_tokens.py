@@ -119,7 +119,10 @@ def test_opaque_and_bad_signature_rejected(signing_keys):
 @pytest.fixture
 def proxy(monkeypatch, signing_keys):
     config = OIDCConfiguration(
-        strict=False,
+        strict=True,
+        response_types_supported=["code"],
+        subject_types_supported=["public"],
+        id_token_signing_alg_values_supported=["RS256"],
         issuer="https://idp.example",
         authorization_endpoint="https://idp.example/authorize",
         token_endpoint="https://idp.example/token",
@@ -380,9 +383,13 @@ def test_discovery_builds_id_verifier_once(monkeypatch, issuer):
     calls = []
 
     def discovery(url, **kwargs):
+        assert kwargs["strict"] is True
         calls.append(str(url))
         return OIDCConfiguration(
-            strict=False,
+            strict=kwargs["strict"],
+            response_types_supported=["code"],
+            subject_types_supported=["public"],
+            id_token_signing_alg_values_supported=["RS256"],
             issuer=issuer,
             jwks_uri=f"{issuer}/keys",
             authorization_endpoint=f"{issuer}/authorize",
@@ -410,7 +417,10 @@ def test_discovery_fails_closed(monkeypatch, failure):
         if failure == "unavailable":
             raise ValueError("discovery unavailable")
         return OIDCConfiguration(
-            strict=False,
+            strict=kwargs["strict"],
+            response_types_supported=["code"],
+            subject_types_supported=["public"],
+            id_token_signing_alg_values_supported=["RS256"],
             issuer="https://other.example"
             if failure == "issuer"
             else "https://idp.example",
@@ -423,6 +433,40 @@ def test_discovery_fails_closed(monkeypatch, failure):
 
     monkeypatch.setattr(OIDCConfiguration, "get_oidc_configuration", discovery)
     with pytest.raises(ValueError):
+        IDTokenOIDCProxy(
+            issuer="https://idp.example",
+            client_id="login-client",
+            client_secret="test-secret",
+            base_url="https://mcp.example",
+            client_storage=MemoryStore(),
+        )
+
+
+@pytest.mark.parametrize("missing", ["jwks_uri", "response_types_supported"])
+def test_discovery_enforces_strict_metadata_even_if_provider_disables_it(
+    monkeypatch, missing
+):
+    import httpx
+
+    metadata = dict(
+        strict=False,
+        issuer="https://idp.example",
+        authorization_endpoint="https://idp.example/authorize",
+        token_endpoint="https://idp.example/token",
+        jwks_uri="https://idp.example/keys",
+        response_types_supported=["code"],
+        subject_types_supported=["public"],
+        id_token_signing_alg_values_supported=["RS256"],
+    )
+    del metadata[missing]
+    monkeypatch.setattr(
+        httpx,
+        "get",
+        lambda url, **kwargs: httpx.Response(
+            200, json=metadata, request=httpx.Request("GET", str(url))
+        ),
+    )
+    with pytest.raises(ValueError, match=missing):
         IDTokenOIDCProxy(
             issuer="https://idp.example",
             client_id="login-client",

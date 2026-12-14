@@ -30,8 +30,9 @@ client ID. Login scopes such as `openid email` request identity claims; ID token
 need not contain an API `scope` or `scp` claim. API access tokens, including
 JWT-shaped tokens meant for Graph or Okta APIs, are not supported credentials.
 
-For a Dataiku-backed tool call, middleware binds the verified ID token to the
-request and the Dataiku SDK sends it as a JWT bearer credential. `(iss, sub)`
+For each authenticated tool call, middleware binds the verified ID token to the
+request after checking instance policy. Tools that contact Dataiku send it through
+the Dataiku SDK as a JWT bearer credential. `(iss, sub)`
 identifies the user within Headless. Instance selection is per user; all selectable
 instances must trust the same provider and OAuth client audience. Switching an
 instance does not change the token's audience or permissions. The catalog is not
@@ -108,7 +109,8 @@ Configure OIDC authentication:
 `client_id` is also the required ID-token audience. Headless loads discovery from
 `<issuer>/.well-known/openid-configuration`, requires the discovered issuer to
 exactly match the configured issuer, and obtains the signing-key URL from its
-`jwks_uri`. Missing metadata, issuer mismatch, or discovery failure prevents
+`jwks_uri`. FastMCP strictly validates the required OIDC discovery metadata.
+Missing metadata, issuer mismatch, or discovery failure prevents
 startup. There is no separately configured audience or signing-key URL.
 
 `scopes` defaults to `openid email` and must include `openid`. Add `profile` or

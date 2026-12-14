@@ -43,15 +43,14 @@ class IDTokenVerifier(JWTVerifier):
                 or not math.isfinite(value)
             ):
                 return None
-        if claims["exp"] <= now or claims["iat"] > now:
+        if claims["iat"] > now:
             return None
         if "nbf" in claims:
             nbf = claims["nbf"]
             if not isinstance(nbf, (int, float)) or isinstance(nbf, bool) or nbf > now:
                 return None
-        for name in ("iss", "sub"):
-            if not isinstance(claims.get(name), str) or not claims[name]:
-                return None
+        if not isinstance(claims.get("sub"), str) or not claims["sub"]:
+            return None
         # OIDC authorized-party claims, when present, must identify our client.
         if "azp" in claims and claims["azp"] != self.audience:
             return None
@@ -69,6 +68,7 @@ class IDTokenOIDCProxy(OIDCProxy):
         self._expected_issuer = issuer
         super().__init__(
             config_url=f"{issuer.rstrip('/')}/.well-known/openid-configuration",
+            strict=True,
             verify_id_token=True,
             forward_resource=False,
             **kwargs,
@@ -78,8 +78,6 @@ class IDTokenOIDCProxy(OIDCProxy):
         metadata = super().get_oidc_configuration(config_url, strict, timeout_seconds)
         if str(metadata.issuer) != self._expected_issuer:
             raise ValueError("OIDC discovery issuer does not match configured issuer")
-        if not metadata.jwks_uri:
-            raise ValueError("OIDC discovery must supply jwks_uri")
         return metadata
 
     def get_token_verifier(

@@ -28,15 +28,10 @@ from .http_auth import IDTokenOIDCProxy
 from .config import http, request, stdio
 from .instance_policy import (
     INSTANCE_MANAGEMENT_POLICY,
-    SUPPORTED_DSS_INSTANCE_TYPES,
     require_instance_type,
 )
 
 logger = logging.getLogger("dataiku-mcp")
-
-
-# Tools with this tag only manage MCP-local state and never create a DSS client.
-DSS_INDEPENDENT_TOOL_TAG = "dss-independent"
 
 
 def _http_auth() -> IDTokenOIDCProxy:
@@ -90,18 +85,7 @@ class RequestContextMiddleware(Middleware):
             require_instance_type(
                 tool_name, instance.instance_type if instance else None, tool.meta
             )
-            requires_dss_token = (
-                instance is not None and DSS_INDEPENDENT_TOOL_TAG not in tool.tags
-            )
-            if tool_name == "get_current_instance" and instance is not None:
-                requires_dss_token = (
-                    instance.instance_type in SUPPORTED_DSS_INSTANCE_TYPES
-                )
-            if access_token is not None and requires_dss_token:
-                if instance.instance_type == "govern":
-                    raise ValueError(
-                        "Govern operations require stdio; HTTP authentication is unsupported."
-                    )
+            if access_token is not None:
                 dss_token_reset_token = request.bind_http_dss_token(access_token.token)
             return await call_next(context)
         finally:

@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The HTTP middleware forwards a DSS token only for DSS-backed tools."""
+"""HTTP requests bind verified ID tokens after instance-policy validation."""
 
 import asyncio
 from types import SimpleNamespace
@@ -33,7 +33,6 @@ def _call_middleware(
     monkeypatch,
     tool_name: str,
     *,
-    tool_tags: set[str] | None = None,
     tool_resolves: bool = True,
     include_fastmcp_context: bool = True,
     instance_type: str = "design",
@@ -97,7 +96,6 @@ def _call_middleware(
             if not tool_resolves:
                 return None
             return SimpleNamespace(
-                tags=tool_tags or set(),
                 meta=tool_meta
                 or (
                     INSTANCE_MANAGEMENT_POLICY
@@ -155,34 +153,12 @@ def test_http_invalid_identity_claims_fail_before_request_setup(monkeypatch, cla
     assert events == []
 
 
-def test_dss_independent_tools_are_tagged():
-    async def get_tagged_tool_names():
-        tools = await server.mcp.list_tools(run_middleware=False)
-        return {
-            tool.name for tool in tools if server.DSS_INDEPENDENT_TOOL_TAG in tool.tags
-        }
+def test_http_local_only_tool_binds_and_resets_token(monkeypatch):
+    events = _call_middleware(monkeypatch, "switch_instance")
 
-    assert asyncio.run(get_tagged_tool_names()) == {
-        "list_instances",
-        "switch_instance",
-        "delete_instance",
-        "configure_instance",
-        "search_operations",
-        "describe_operation",
-        "get_cobuild_turn_status",
-        "list_cobuild_conversations",
-    }
-
-
-def test_http_local_only_tool_skips_dss_token_binding(monkeypatch):
-    events = _call_middleware(
-        monkeypatch,
-        "switch_instance",
-        tool_tags={server.DSS_INDEPENDENT_TOOL_TAG},
-    )
-
-    assert ("set_dss", "mcp-token") not in events
-    assert events[-2:] == [
+    assert ("set_dss", "mcp-token") in events
+    assert events[-3:] == [
+        ("reset_dss", "dss"),
         ("reset_instance", "instance"),
         ("reset_identity", "identity"),
     ]
@@ -217,6 +193,7 @@ def test_http_unknown_tool_fails_without_token_binding(
         expected_error=(NotFoundError, "Unknown tool"),
     )
     assert ("tool",) not in events
+    assert ("set_dss", "mcp-token") not in events
     assert events[-2:] == [
         ("reset_instance", "instance"),
         ("reset_identity", "identity"),
@@ -224,32 +201,27 @@ def test_http_unknown_tool_fails_without_token_binding(
 
 
 @pytest.mark.parametrize("instance_type", ["govern"])
-def test_http_unsupported_current_instance_skips_binding(monkeypatch, instance_type):
+def test_http_govern_current_instance_binds_token(monkeypatch, instance_type):
     events = _call_middleware(
         monkeypatch, "get_current_instance", instance_type=instance_type
     )
     assert ("tool",) in events
+    assert ("set_dss", "mcp-token") in events
 
 
 @pytest.mark.parametrize(
-    "tool_name,tool_tags",
-    [
-        ("set_project_variables", set()),
-        ("list_cobuild_conversations", {server.DSS_INDEPENDENT_TOOL_TAG}),
-    ],
+    "tool_name", ["set_project_variables", "list_cobuild_conversations"]
 )
-def test_http_policy_rejection_precedes_binding_and_handler(
-    monkeypatch, tool_name, tool_tags
-):
+def test_http_policy_rejection_precedes_binding_and_handler(monkeypatch, tool_name):
     events = _call_middleware(
         monkeypatch,
         tool_name,
         instance_type="automation",
-        tool_tags=tool_tags,
         tool_meta=PROJECT_EDIT_POLICY,
         expected_error=(ValueError, "automation.*Allowed types.*switch_instance"),
     )
     assert ("tool",) not in events
+    assert ("set_dss", "mcp-token") not in events
     assert events[-2:] == [
         ("reset_instance", "instance"),
         ("reset_identity", "identity"),

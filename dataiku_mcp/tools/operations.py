@@ -19,7 +19,7 @@ from typing import Literal
 from ..config import request
 from ..instance_policy import API_OPERATIONS_POLICY
 from ..operations.catalog import OPERATIONS, get_operation
-from ..server import DSS_INDEPENDENT_TOOL_TAG, mcp
+from ..server import mcp
 from dataiku_mcp.utils.serialization import compact_json
 
 
@@ -31,7 +31,6 @@ from dataiku_mcp.utils.serialization import compact_json
         "destructiveHint": False,
         "openWorldHint": False,
     },
-    tags={DSS_INDEPENDENT_TOOL_TAG},
 )
 async def search_operations(
     query: str = "",
@@ -70,7 +69,6 @@ async def search_operations(
         "destructiveHint": False,
         "openWorldHint": False,
     },
-    tags={DSS_INDEPENDENT_TOOL_TAG},
 )
 async def describe_operation(operation_id: str) -> str:
     """Load one operation's input schema, example, policy and backend requirements."""
