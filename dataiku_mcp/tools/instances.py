@@ -22,7 +22,7 @@ from typing import Annotated
 from fastmcp import Context
 from pydantic import Field
 
-from ..auth import get_dss_client, get_govern_client
+from ..utils.dataiku_clients import get_dss_client, get_govern_client
 from ..operations.handlers.govern import govern_error_text, verified_govern_info
 from ..config import request, stdio
 from ..executors import run_blocking

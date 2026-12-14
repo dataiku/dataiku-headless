@@ -23,7 +23,7 @@ from pydantic import Field
 from requests import RequestException
 from requests.exceptions import SSLError
 
-from ...auth import get_dss_client
+from ...utils.dataiku_clients import get_dss_client
 from ...executors import run_blocking
 from ..models import OperationArguments
 from dataiku_mcp.utils.serialization import columnar, compact_json

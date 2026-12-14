@@ -25,7 +25,7 @@ from pydantic import Field
 from ..instance_policy import PROJECT_EDIT_POLICY
 from .. import mcp
 from .machine_learning.shared.common import require_single_ml_task
-from ..auth import get_dss_client
+from ..utils.dataiku_clients import get_dss_client
 from ..executors import run_blocking
 from dataiku_mcp.utils.serialization import compact_json
 from dataiku_mcp.utils.validation import require_allowed_value, require_non_empty_string

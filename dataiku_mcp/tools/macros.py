@@ -17,7 +17,7 @@
 import base64
 import json
 
-from ..auth import get_dss_client
+from ..utils.dataiku_clients import get_dss_client
 from ..executors import run_blocking
 from ..instance_policy import PROJECT_EXECUTION_POLICY, PROJECT_READ_POLICY
 from ..server import mcp

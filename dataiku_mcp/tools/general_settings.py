@@ -21,7 +21,8 @@ from pydantic import Field
 
 from ..instance_policy import ADMIN_POLICY
 from ..server import mcp
-from ..auth import get_dss_client, require_admin
+from ..utils.dataiku_clients import get_dss_client
+from ..utils.permissions import require_admin
 from ..executors import run_blocking
 from dataiku_mcp.utils.serialization import columnar, compact_json
 

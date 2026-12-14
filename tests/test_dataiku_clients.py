@@ -20,7 +20,7 @@ from types import SimpleNamespace
 import pytest
 import requests
 
-from dataiku_mcp import auth
+from dataiku_mcp.utils import dataiku_clients
 from dataiku_mcp.config import request, stdio
 from dataiku_mcp.config.models import DSSInstance
 
@@ -55,12 +55,12 @@ def test_client_uses_selected_authentication(
         captured.update(url=url, **kwargs)
         return client
 
-    monkeypatch.setattr(auth.dataikuapi, "DSSClient", create_client)
+    monkeypatch.setattr(dataiku_clients.dataikuapi, "DSSClient", create_client)
 
     arguments = (
         {} if client_application is None else {"client_application": client_application}
     )
-    assert auth.get_dss_client(**arguments) is client
+    assert dataiku_clients.get_dss_client(**arguments) is client
     expected = {
         "api_key": {"api_key": "api-key"},
         "api_ticket": {"internal_ticket": "api-ticket"},
@@ -96,7 +96,7 @@ def test_client_application_is_sent_in_request_headers(
     arguments = (
         {} if client_application is None else {"client_application": client_application}
     )
-    client = auth.get_dss_client(**arguments)
+    client = dataiku_clients.get_dss_client(**arguments)
     with client._session:
         prepared = client._session.prepare_request(
             requests.Request("GET", instance.url)
@@ -119,7 +119,7 @@ def test_client_ticket_uses_sdk_ticket_header(monkeypatch):
     monkeypatch.setattr(request, "is_http_request", lambda: False)
 
     # SDK construction is local: no HTTP request is made.
-    client = auth.get_dss_client()
+    client = dataiku_clients.get_dss_client()
 
     assert client.api_key is None
     assert client._session.auth is None
@@ -142,7 +142,7 @@ def test_client_reuses_certificate_path(monkeypatch, localhost_certificate, disa
     monkeypatch.setattr(request, "get_pinned_instance", lambda: instance)
     monkeypatch.setattr(request, "is_http_request", lambda: False)
     for _ in range(2):
-        client = auth.get_dss_client()
+        client = dataiku_clients.get_dss_client()
         assert client._session.verify == (False if disabled else path)
         client._session.close()
 
@@ -184,7 +184,7 @@ def test_client_verifies_local_https(monkeypatch, localhost_certificate, mode):
         )
         monkeypatch.setattr(request, "get_pinned_instance", lambda: instance)
         monkeypatch.setattr(request, "is_http_request", lambda: False)
-        client = auth.get_dss_client()
+        client = dataiku_clients.get_dss_client()
         # Keep the test independent of workstation proxies and CA overrides.
         client._session.trust_env = False
         with client._session:

@@ -29,6 +29,8 @@ export DKU_API_KEY="your-api-key"
 | What to change | Where |
 | --- | --- |
 | MCP tool logic | `dataiku_mcp/tools/**/*.py` |
+| Shared Dataiku SDK client construction | `dataiku_mcp/utils/dataiku_clients.py` |
+| Shared Dataiku permission checks | `dataiku_mcp/utils/permissions.py` |
 | Shared validation helpers | `dataiku_mcp/utils/validation.py` |
 | Workflow prompts | `dataiku_mcp/prompts/workflows.py` |
 | Project/dataset/folder/recipe/ML skills | `skills/**/SKILL.md` |

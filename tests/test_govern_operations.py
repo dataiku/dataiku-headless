@@ -26,7 +26,8 @@ from dataikuapi.utils import DataikuException
 from fastmcp import Client
 from requests.exceptions import InvalidHeader, JSONDecodeError
 
-from dataiku_mcp import mcp, auth
+from dataiku_mcp import mcp
+from dataiku_mcp.utils import dataiku_clients
 from dataiku_mcp.config import request, stdio
 from dataiku_mcp.operations.catalog import OPERATIONS
 from dataiku_mcp.operations.handlers import govern
@@ -156,7 +157,7 @@ def test_govern_http_denies_before_sdk_execution(monkeypatch, id):
 def test_govern_http_current_instance_reports_unsupported_without_sdk_call(monkeypatch):
     events = _http_setup(monkeypatch, "govern")
     monkeypatch.setattr(
-        auth.dataikuapi,
+        dataiku_clients.dataikuapi,
         "GovernClient",
         lambda *a, **k: pytest.fail("No Govern HTTP client"),
     )

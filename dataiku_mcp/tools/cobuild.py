@@ -28,7 +28,7 @@ from fastmcp import Context
 from pydantic import Field
 
 from ..instance_policy import PROJECT_EDIT_POLICY
-from ..auth import get_dss_client
+from ..utils.dataiku_clients import get_dss_client
 from ..config import request
 from ..executors import run_blocking, run_cobuild_blocking
 from ..server import mcp

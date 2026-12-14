@@ -208,7 +208,8 @@ def test_agent_management_status_reads_instance_info_only(monkeypatch):
     )
     monkeypatch.setattr(instances, "get_dss_client", lambda: client)
     monkeypatch.setattr(
-        "dataiku_mcp.auth.dataikuapi.AgentManagementClient", unexpected_product_access
+        "dataiku_mcp.utils.dataiku_clients.dataikuapi.AgentManagementClient",
+        unexpected_product_access,
     )
     data = json.loads(asyncio.run(instances.get_current_instance(None)))
     assert data["connection_status"] == "connected"

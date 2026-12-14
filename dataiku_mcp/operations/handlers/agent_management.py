@@ -22,7 +22,7 @@ from dataikuapi.agentmanagement.agent import AgentFilter
 from dataikuapi.utils import DataikuException
 from requests import RequestException
 from requests.exceptions import SSLError
-from ...auth import get_agent_management_client
+from ...utils.dataiku_clients import get_agent_management_client
 from ...executors import run_blocking
 from ...utils import directory
 from ...utils import connections as connection_utils

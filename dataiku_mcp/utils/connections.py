@@ -18,7 +18,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field
 
-from ..auth import get_dss_client
+from .dataiku_clients import get_dss_client
 from ..executors import run_blocking
 from .serialization import columnar
 from .validation import require_non_empty_string

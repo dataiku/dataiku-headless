@@ -23,7 +23,7 @@ from dataclasses import replace
 from urllib.parse import parse_qs, urlsplit
 import pytest
 import requests
-from dataiku_mcp import auth
+from dataiku_mcp.utils import dataiku_clients
 from dataiku_mcp.config import request
 from dataiku_mcp.operations.catalog import _AGENT_MANAGEMENT_OPERATIONS, get_operation
 from dataiku_mcp.operations.handlers import agent_management as am
@@ -286,7 +286,7 @@ def test_native_client_preserves_auth_tls(monkeypatch, kind):
     monkeypatch.setattr(request, "get_pinned_instance", lambda: instance)
     monkeypatch.setattr(request, "is_http_request", lambda: kind == "http")
     monkeypatch.setattr(request, "get_http_dss_token", lambda: SECRET)
-    c = auth.get_agent_management_client()
+    c = dataiku_clients.get_agent_management_client()
     assert c._session.verify == "/test/ca.pem"
     assert (
         c.api_key

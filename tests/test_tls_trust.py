@@ -135,7 +135,8 @@ import truststore
 truststore.inject_into_ssl()
 
 import requests
-from dataiku_mcp import auth, setup_server
+from dataiku_mcp import setup_server
+from dataiku_mcp.utils import dataiku_clients
 from dataiku_mcp.config import request
 from dataiku_mcp.config.models import DSSInstance
 
@@ -154,7 +155,7 @@ try:
             "no_check_certificate": mode == "disabled",
         })
     else:
-        with auth.get_dss_client()._session as session:
+        with dataiku_clients.get_dss_client()._session as session:
             session.get(url, timeout=3).raise_for_status()
 except (requests.exceptions.SSLError, ValueError) as exc:
     assert mode in ("untrusted", "wrong_hostname"), repr(exc)

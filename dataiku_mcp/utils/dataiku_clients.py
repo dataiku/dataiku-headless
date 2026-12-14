@@ -12,13 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Authentication and Dataiku client creation."""
+"""Dataiku SDK clients using request-pinned instances and credentials."""
 
 import dataikuapi
-from dataikuapi.utils import DataikuException
 
-from .config import request
-from .executors import run_blocking
+from ..config import request
 
 
 def get_dss_client(
@@ -84,28 +82,3 @@ def get_govern_client() -> dataikuapi.GovernClient:
         else instance.encrypted_rpc_cert_path or True
     )
     return client
-
-
-def get_dataiku_version(client: dataikuapi.DSSClient) -> str:
-    """Return the instance's Dataiku version, or an empty string if unavailable."""
-    try:
-        return client.get_instance_info().raw.get("dssVersion") or ""
-    except Exception:
-        # /instance-info is permission-gated. Version reporting should not make
-        # get_current_instance fail for credentials that cannot read it.
-        return ""
-
-
-async def require_admin() -> None:
-    """Raise a concise error unless the configured credentials are an admin."""
-
-    def _run():
-        try:
-            get_dss_client().get_general_settings()
-        except DataikuException as err:
-            raise PermissionError(
-                "Dataiku administrator access could not be verified for this operation: "
-                f"{err}"
-            ) from None
-
-    await run_blocking(_run)
