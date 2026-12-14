@@ -30,7 +30,8 @@ from dataiku_mcp.config.models import (
 
 
 @pytest.fixture(autouse=True)
-def isolated_http_state(monkeypatch):
+def isolated_http_state(monkeypatch, tmp_path):
+    monkeypatch.setattr(http, "_state_path", tmp_path / "state.json")
     monkeypatch.setattr(http, "_config", None)
     monkeypatch.setattr(http, "_user_selections", None)
 
@@ -62,7 +63,6 @@ def http_config(monkeypatch, tmp_path):
                         "url": "https://prod.example",
                     },
                 },
-                "user_selections": {},
             }
         )
     )
@@ -77,6 +77,8 @@ def test_http_config_uses_canonical_default(monkeypatch):
 
     assert http.DEFAULT_SETTINGS_PATH == default_path
     assert http.get_settings_path() == default_path
+    http.set_state_path(None)
+    assert http.get_state_path() == default_path.with_suffix(".state.json")
 
 
 def test_http_getters_require_initialization():
@@ -217,7 +219,7 @@ def test_http_requires_explicit_type_without_migrating_catalog(http_config):
 
 def test_http_config_rejects_obsolete_user_defaults_key(http_config):
     document = json.loads(http_config.read_text())
-    document["user_defaults"] = document.pop("user_selections")
+    document["user_defaults"] = {}
     http_config.write_text(json.dumps(document))
 
     with pytest.raises(ValueError, match="user_defaults"):
@@ -355,7 +357,7 @@ def test_http_user_can_select_any_catalog_instance(http_config):
     finally:
         request.reset_http_identity(identity)
 
-    document = json.loads(http_config.read_text())
+    document = json.loads(http.get_state_path().read_text())
     assert document["user_selections"] == {"https://idp.example": {"alice": "prod"}}
 
 
@@ -386,10 +388,16 @@ def test_http_user_selection_rejects_invalid_identity_without_saving(
 def test_stale_http_selection_can_be_replaced(http_config):
     document = json.loads(http_config.read_text())
     document["dss_instances"].pop("prod")
-    document["user_selections"] = {
-        "https://idp.example": {"alice": "prod", "bob": "sandbox"}
-    }
     http_config.write_text(json.dumps(document))
+    http.get_state_path().write_text(
+        json.dumps(
+            {
+                "user_selections": {
+                    "https://idp.example": {"alice": "prod", "bob": "sandbox"}
+                }
+            }
+        )
+    )
     http.initialize_config()
 
     identity = request.bind_http_identity("https://idp.example", "alice")
@@ -406,7 +414,7 @@ def test_stale_http_selection_can_be_replaced(http_config):
     finally:
         request.reset_http_identity(identity)
 
-    document = json.loads(http_config.read_text())
+    document = json.loads(http.get_state_path().read_text())
     assert document["user_selections"] == {
         "https://idp.example": {"alice": "sandbox", "bob": "sandbox"}
     }
@@ -459,7 +467,6 @@ def test_http_selection_write_preserves_but_does_not_activate_operator_edits(
     document["server"]["host"] = "changed.example"
     document["auth"]["issuer"] = "https://changed-idp.example"
     document["dss_instances"]["prod"]["url"] = "https://changed-prod.example"
-    document["user_selections"] = {"https://idp.example": {"bob": "sandbox"}}
     http_config.write_text(json.dumps(document))
 
     http.set_user_selection("https://idp.example", "alice", "prod")
@@ -468,15 +475,15 @@ def test_http_selection_write_preserves_but_does_not_activate_operator_edits(
     assert saved["server"]["host"] == "changed.example"
     assert saved["auth"]["issuer"] == "https://changed-idp.example"
     assert saved["dss_instances"]["prod"]["url"] == "https://changed-prod.example"
-    assert saved["user_selections"] == {
-        "https://idp.example": {"alice": "prod", "bob": "sandbox"}
-    }
+    state = json.loads(http.get_state_path().read_text())
+    assert state["user_selections"] == {"https://idp.example": {"alice": "prod"}}
+    assert "user_selections" not in saved
 
     assert http.get_server_settings().host == "127.0.0.1"
     assert http.get_auth_settings().issuer == "https://idp.example"
     instances, selections = http.get_instances_and_selections()
     assert instances["prod"].url == "https://prod.example"
-    assert selections == saved["user_selections"]
+    assert selections == state["user_selections"]
 
 
 def test_http_selection_write_failure_leaves_cached_state_unchanged(
@@ -484,10 +491,10 @@ def test_http_selection_write_failure_leaves_cached_state_unchanged(
 ):
     http.initialize_config()
 
-    def fail_save(_config):
+    def fail_save(*args):
         raise OSError("write failed")
 
-    monkeypatch.setattr(http, "_save_config", fail_save)
+    monkeypatch.setattr(http, "write_json_atomic", fail_save)
 
     with pytest.raises(OSError, match="write failed"):
         http.set_user_selection("https://idp.example", "alice", "prod")
@@ -496,17 +503,16 @@ def test_http_selection_write_failure_leaves_cached_state_unchanged(
     assert selections == {}
 
 
-def test_http_selection_rejects_instance_removed_after_startup(http_config):
+def test_http_selection_uses_startup_catalog_after_operator_removal(http_config):
     http.initialize_config()
     document = json.loads(http_config.read_text())
     document["dss_instances"].pop("prod")
     http_config.write_text(json.dumps(document))
 
-    with pytest.raises(ValueError, match="Restart the server"):
-        http.set_user_selection("https://idp.example", "alice", "prod")
+    http.set_user_selection("https://idp.example", "alice", "prod")
 
     _, selections = http.get_instances_and_selections()
-    assert selections == {}
+    assert selections == {"https://idp.example": {"alice": "prod"}}
 
 
 @pytest.mark.parametrize(
@@ -616,3 +622,134 @@ def test_authorization_extras_default_and_selection_persistence(http_config):
     http.set_settings_path(http_config)
     http.initialize_config()
     assert http.get_auth_settings().extra_authorize_params == params
+
+
+def test_http_state_default_follows_settings_path(http_config):
+    assert http.get_state_path() == http_config.with_suffix(".state.json")
+    http.set_settings_path(http_config.parent / "custom.json")
+    assert http.get_state_path() == http_config.parent / "custom.state.json"
+
+
+def test_http_state_override_is_expanded(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert (
+        http.set_state_path(Path("~/preferences.json")) == tmp_path / "preferences.json"
+    )
+
+
+@pytest.mark.parametrize("alias", ["identical", "relative", "symlink"])
+def test_http_state_cannot_overwrite_settings(http_config, monkeypatch, alias):
+    state_path = http_config
+    if alias == "relative":
+        monkeypatch.chdir(http_config.parent)
+        state_path = Path(http_config.name)
+    elif alias == "symlink":
+        state_path = http_config.parent / "alias.json"
+        state_path.symlink_to(http_config)
+    original = http_config.read_bytes()
+    http.set_state_path(state_path)
+    with pytest.raises(ValueError, match="different files"):
+        http.initialize_config()
+    assert http_config.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        "not json",
+        "[]",
+        '{"unexpected": {}}',
+        '{"user_selections": {"issuer": {"alice": 1}}}',
+    ],
+)
+def test_http_invalid_state_fails_startup(http_config, document):
+    http.get_state_path().write_text(document)
+    with pytest.raises(ValueError):
+        http.initialize_config()
+    with pytest.raises(RuntimeError, match="has not been initialized"):
+        http.get_server_settings()
+
+
+def test_http_settings_reject_selection_state(http_config):
+    document = json.loads(http_config.read_text())
+    document["user_selections"] = {}
+    http_config.write_text(json.dumps(document))
+    with pytest.raises(ValueError, match="user_selections"):
+        http.initialize_config()
+
+
+def test_http_read_only_settings_with_writable_state_override(http_config, tmp_path):
+    state_path = tmp_path / "runtime" / "selection.json"
+    http.set_state_path(state_path)
+    http_config.chmod(0o400)
+    original = http_config.read_bytes()
+    http.initialize_config()
+    assert not state_path.exists()
+    http.set_user_selection("https://idp.example", "alice", "prod")
+    assert http_config.read_bytes() == original
+    assert http_config.stat().st_mode & 0o777 == 0o400
+    assert state_path.stat().st_mode & 0o777 == 0o600
+    assert json.loads(state_path.read_text()) == {
+        "user_selections": {"https://idp.example": {"alice": "prod"}}
+    }
+    http.initialize_config()
+    assert http.get_instances_and_selections()[1] == {
+        "https://idp.example": {"alice": "prod"}
+    }
+
+
+def test_http_switch_does_not_reload_either_file(http_config, monkeypatch):
+    state_path = http.get_state_path()
+    state_path.write_text(
+        json.dumps({"user_selections": {"issuer": {"bob": "sandbox"}}})
+    )
+    http.initialize_config()
+    state_path.write_text("manual edit requires restart")
+    monkeypatch.setattr(
+        http, "read_json_object", lambda *a, **k: pytest.fail("No reload on switch")
+    )
+    http.set_user_selection("issuer", "alice", "prod")
+    assert http.get_instances_and_selections()[1] == {
+        "issuer": {"bob": "sandbox", "alice": "prod"}
+    }
+
+
+def test_http_failed_atomic_replace_preserves_disk_and_cache(http_config, monkeypatch):
+    from dataiku_mcp.config import files
+
+    http.initialize_config()
+    http.set_user_selection("issuer", "alice", "sandbox")
+    original = http.get_state_path().read_bytes()
+
+    def fail_replace(*args):
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(files.os, "replace", fail_replace)
+    with pytest.raises(OSError, match="replace failed"):
+        http.set_user_selection("issuer", "alice", "prod")
+    assert http.get_state_path().read_bytes() == original
+    assert http.get_instances_and_selections()[1] == {"issuer": {"alice": "sandbox"}}
+    assert not list(http_config.parent.glob("config.*.tmp"))
+
+
+def test_http_concurrent_switches_preserve_other_users(http_config):
+    from concurrent.futures import ThreadPoolExecutor
+
+    http.initialize_config()
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        list(
+            executor.map(
+                lambda i: http.set_user_selection("issuer", str(i), "prod"), range(20)
+            )
+        )
+    expected = {"issuer": {str(i): "prod" for i in range(20)}}
+    assert http.get_instances_and_selections()[1] == expected
+    assert json.loads(http.get_state_path().read_text())["user_selections"] == expected
+
+
+def test_http_unknown_selection_creates_no_state(http_config):
+    http.initialize_config()
+    with pytest.raises(ValueError, match="Unknown HTTP instance"):
+        http.set_user_selection("issuer", "alice", "missing")
+    assert not http.get_state_path().exists()
+    assert http.get_instances_and_selections()[1] == {}

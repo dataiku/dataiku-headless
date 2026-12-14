@@ -20,6 +20,5 @@
       "instance_type": "automation",
       "url": "https://dataiku.example"
     }
-  },
-  "user_selections": {}
+  }
 }

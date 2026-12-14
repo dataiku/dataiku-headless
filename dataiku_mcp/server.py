@@ -109,11 +109,14 @@ def run_stdio_server(settings_path: Path | None = None):
     mcp.run(transport="stdio")
 
 
-def run_http_server(settings_path: Path | None = None):
+def run_http_server(
+    settings_path: Path | None = None, *, state_path: Path | None = None
+):
     """Run the MCP server with authenticated Streamable HTTP transport."""
     logging.basicConfig(level=logging.INFO)
     logger.info("Starting Dataiku MCP server (streamable HTTP)")
     http.set_settings_path(settings_path)
+    http.set_state_path(state_path)
     http.initialize_config()
     server_settings = http.get_server_settings()
     mcp.auth = _http_auth()

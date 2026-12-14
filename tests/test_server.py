@@ -58,7 +58,8 @@ def test_run_stdio_server_uses_stdio(monkeypatch):
     assert calls == ["initialize_stdio", ("run", {"transport": "stdio"})]
 
 
-def test_run_http_server_uses_streamable_http(monkeypatch):
+@pytest.mark.parametrize("state_path", [None, Path("/tmp/state.json")])
+def test_run_http_server_uses_streamable_http(monkeypatch, state_path):
     calls = []
     paths = []
     stdio_initializations = []
@@ -80,7 +81,10 @@ def test_run_http_server_uses_streamable_http(monkeypatch):
     monkeypatch.setattr(http, "set_settings_path", lambda path: paths.append(path))
     monkeypatch.setattr(dataiku_mcp.mcp, "run", lambda **kwargs: calls.append(kwargs))
 
-    dataiku_mcp.run_http_server(Path("/tmp/http.json"))
+    states = []
+    monkeypatch.setattr(http, "set_state_path", lambda path: states.append(path))
+    dataiku_mcp.run_http_server(Path("/tmp/http.json"), state_path=state_path)
+    assert states == [state_path]
 
     assert calls == [
         "initialize_http",

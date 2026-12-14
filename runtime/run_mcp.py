@@ -74,7 +74,14 @@ def main() -> None:
         type=Path,
         help="Path to the transport-specific settings file.",
     )
+    parser.add_argument(
+        "--state-path",
+        type=Path,
+        help="Path to the HTTP instance-selection state file (HTTP only).",
+    )
     args = parser.parse_args()
+    if args.transport != "http" and args.state_path is not None:
+        parser.error("--state-path requires --transport http")
 
     load_dotenv(REPO_ROOT / ".env", override=False)
 
@@ -89,7 +96,7 @@ def main() -> None:
     if args.transport == "stdio":
         run_stdio_server(args.settings_path)
     else:
-        run_http_server(args.settings_path)
+        run_http_server(args.settings_path, state_path=args.state_path)
 
 
 if __name__ == "__main__":

@@ -76,6 +76,19 @@ uv run --quiet --locked --script runtime/run_mcp.py --transport http
 ```
 
 Use `--settings-path PATH` to override `~/.dataiku/http-config.json`.
+User selections default to a sibling file with the settings suffix replaced by
+`.state.json`: `~/.dataiku/http-config.state.json` for the default settings path.
+Use `--state-path PATH` to place this writable state elsewhere, for example when
+mounting the operator settings read-only:
+
+```bash
+uv run --quiet --locked --script runtime/run_mcp.py --transport http \
+  --settings-path /etc/dataiku/http-config.json \
+  --state-path /var/lib/dataiku/http-config.state.json
+```
+
+`--state-path` is only valid with `--transport http`. Settings and state must
+resolve to different files.
 
 Configure OIDC authentication:
 
@@ -101,8 +114,7 @@ Configure OIDC authentication:
       "url": "https://dataiku.example",
       "instance_type": "design"
     }
-  },
-  "user_selections": {}
+  }
 }
 ```
 
@@ -135,12 +147,39 @@ rejected: `client_id`, `client_secret`, `redirect_uri`, `response_type`,
 `code_challenge_method`, `code_verifier`, `resource`, `request`, and `request_uri`.
 Use string values even for provider parameters that represent booleans.
 
-Settings load at startup; restart after editing them. Start `user_selections` empty;
-Headless persists user selections as they switch instances. This file-backed state
-supports **one server process**. `configure_instance` and `delete_instance` are
-disabled over HTTP. Remove old `delegation`, `required_scope`, `delegated_scope`,
-and `delegated_audience` entries: strict configuration validation rejects unknown
-fields. Keep keys, secrets, and tokens out of agent conversations.
+Settings and selection state load at startup; restart after manually editing
+either file. The settings file contains transport, OIDC, and instance-catalog
+configuration. Headless never writes it. Instance switches use the startup catalog
+and atomically save only selection state, with owner-only file permissions:
+
+```json
+{
+  "user_selections": {
+    "https://idp.example": {
+      "provider-subject": "prod"
+    }
+  }
+}
+```
+
+A missing state file starts with no selected instances; Headless creates it on the
+first successful switch. Invalid existing state prevents startup. A selection for
+a removed instance is retained but leaves that user without an active instance;
+use `list_instances` and `switch_instance` to choose another. State contains user
+identifiers and instance names, without OAuth credentials or tokens. The server
+process needs write permission on its state directory for atomic replacement.
+
+This file-backed state supports **one server process**. Changes made directly to
+the state file while the process runs are not loaded and can be overwritten by a
+switch. `configure_instance` and `delete_instance` are disabled over HTTP. Strict
+configuration validation rejects unknown fields. Keep keys, secrets, and tokens
+out of agent conversations.
+
+When upgrading from the combined file, stop Headless, move the existing
+`user_selections` object into a separate state file in the shape above, and remove
+it from the operator settings before restarting. If selections do not need to be
+preserved, remove the field and let users select instances again. There is no
+automatic migration or fallback to the combined format.
 
 ## Distribute the interactive OAuth plugin
 

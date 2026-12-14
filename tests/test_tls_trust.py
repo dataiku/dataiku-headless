@@ -57,13 +57,13 @@ class Server(types.ModuleType):
         assert ssl.SSLContext is truststore.SSLContext
         if name not in ("run_http_server", "run_stdio_server"):
             raise AttributeError(name)
-        return lambda path: calls.append((name, path))
+        return lambda path, **kwargs: calls.append((name, path, kwargs))
 
 sys.modules["dataiku_mcp"] = Server("dataiku_mcp")
 transport = sys.argv[1]
 sys.argv = ["runtime/run_mcp.py", "--transport", transport]
 runpy.run_path("runtime/run_mcp.py", run_name="__main__")
-assert calls == [("run_" + transport + "_server", None)]
+assert calls == [("run_" + transport + "_server", None, {"state_path": None} if transport == "http" else {})]
 """,
         transport,
     )

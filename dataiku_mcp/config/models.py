@@ -173,13 +173,18 @@ class HTTPConfig(_StrictConfigModel):
     server: HTTPServerConfig
     auth: HTTPAuthConfig
     dss_instances: dict[NonEmptyString, HTTPDSSInstanceConfig] = Field(min_length=1)
-    user_selections: dict[
-        NonEmptyString,
-        dict[NonEmptyString, NonEmptyString],
-    ] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def validate_provider_configuration(self) -> "HTTPConfig":
         if "openid" not in self.auth.scopes:
             raise ValueError("auth.scopes must include openid for interactive login")
         return self
+
+
+class HTTPSelectionState(_StrictConfigModel):
+    """Mutable per-user instance preferences, separate from operator settings."""
+
+    user_selections: dict[
+        NonEmptyString,
+        dict[NonEmptyString, NonEmptyString],
+    ] = Field(default_factory=dict)
