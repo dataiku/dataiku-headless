@@ -48,16 +48,19 @@ Stages are infrastructure metadata, not configured instance types.
    instance, discover the actual deployed project and inspect it with the project,
    dataset and scenario guides. Deployer success does not establish output parity.
 8. To clean up a project deployment, inspect `deployer.get_deployment` and
-   `deployer.get_published_item` first, then delete in order:
-   - `deployer.delete_deployment` removes the Deployer deployment record only; it
-     does not delete the deployed project on Automation (remove that project in
-     the Automation UI if needed).
+   `deployer.get_published_item` first, then delete in dependency order:
+   - `deployer.delete_deployment` removes the Deployer deployment record only
+     (`disable_first` and `ignore_pre_delete_errors` are API-only and rejected
+     here). It does not delete the deployed project on Automation; remove that
+     project separately in the Automation UI if needed.
    - `deployer.delete_published_version` removes one published bundle (`version`)
      after verifying no deployment still depends on it.
    - `deployer.delete_published_item` removes the entire published project
      container (`source_id`) once all of its deployments are deleted.
-   - To remove the exported bundle on Design as well, switch to the Design profile
-     and use `delete_project_bundle` per [Project Bundles](./project-bundles.md).
+   - Deleting on Deployer does not delete bundles on Design; switch to the Design
+     profile and use `delete_project_bundle` per [Project Bundles](./project-bundles.md).
+   - After a timeout or uncertain delete error, re-read `deployer.list_deployments`,
+     `deployer.get_published_item`, or `deployer.list_published_items` before retrying.
 
 Use the Project Deployer UI for infrastructure and deployment configuration changes
 beyond the operations above.

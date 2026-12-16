@@ -37,15 +37,20 @@ default to run the saved-query snapshot in the deployed package.
    Inspect health messages and wait for readiness before testing; keep tracking the
    existing update rather than resubmitting it. A healthy deployment does not prove prediction quality;
    run representative endpoint test queries when execution validation is requested.
-8. To delete an API deployment, inspect it first with `deployer.get_deployment` to
-   confirm serving state. Prefer disabling it with `deployer.update_deployment(enabled=false)`
-   and applying via `deployer.start_update` before calling `deployer.delete_deployment`,
-   or pass `disable_first=true` only when the user explicitly requests tearing down an
-   active deployment. Use `ignore_pre_delete_errors=true` only when pre-delete cleanup
-   fails and the user wants to force-remove the Deployer record (this can leave orphaned
-   resources on the API node, Kubernetes, or managed infrastructure). After deployments
-   are removed, delete individual service versions with `deployer.delete_published_version`
-   or the entire published service container with `deployer.delete_published_item`.
+8. To delete an API deployment or published service, inspect `deployer.get_deployment`
+   and `deployer.get_published_item` first, then delete in dependency order:
+   - Prefer disabling an active deployment with `deployer.update_deployment(enabled=false)`
+     and applying via `deployer.start_update` before calling `deployer.delete_deployment`.
+     `disable_first` and `ignore_pre_delete_errors` both default to `false`; pass
+     `disable_first=true` only when the user explicitly requests tearing down an active
+     deployment, and use `ignore_pre_delete_errors=true` only when pre-delete cleanup
+     fails and the user wants to force-remove the Deployer record (this can leave orphaned
+     resources on the API node, Kubernetes, or managed infrastructure).
+   - After deployments are removed, delete individual service versions with
+     `deployer.delete_published_version` or the entire published service container with
+     `deployer.delete_published_item`. Deleting on Deployer does not delete packages on Design.
+   - After a timeout or uncertain delete error, re-read `deployer.list_deployments`,
+     `deployer.get_published_item`, or `deployer.list_published_items` before retrying.
 
 ## Test deployed endpoints
 
