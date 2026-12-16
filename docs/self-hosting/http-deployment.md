@@ -268,8 +268,8 @@ URL is the `jwks_uri` in its OIDC discovery document.
 Dataiku user field: `LOGIN` or `EMAIL`. Without an alternative claim, Dataiku uses
 `sub`. Choose a claim present in your users' ID tokens that matches their existing
 Dataiku accounts. For email mapping, ensure the provider verifies users' email
-addresses. Headless checks the token audience; Dataiku's audience enforcement
-depends on the deployed release.
+addresses. Headless and Dataiku both reject tokens whose audience does not match
+the configured client ID.
 
 ## Verify the deployment
 
