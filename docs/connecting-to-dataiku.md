@@ -41,14 +41,14 @@ plaintext. Use `--settings-path PATH` to select the file; otherwise, the server 
 2. `~/.dataiku/stdio-config.json` otherwise.
 
 Add multiple instances through the setup page or edit the file using
-[`.dataiku/stdio-config.json.example`](../.dataiku/stdio-config.json.example).
+[`.dataiku/stdio-config.json.example`](https://github.com/dataiku/dataiku-headless/blob/main/.dataiku/stdio-config.json.example).
 Choose the instance type that matches the work you want to do: `design`,
 `automation`, `deployer`, `govern`, or `agent-management`. A local Deployer on a
 Design or Automation node requires a separate `deployer` profile for that URL.
 
 **Environment override.** To select an explicit target, including inside a Code
 Studio, set these three variables in your environment or copy
-[`.env.example`](../.env.example) to the repository-root `.env`:
+[`.env.example`](https://github.com/dataiku/dataiku-headless/blob/main/.env.example) to the repository-root `.env`:
 
 ```bash
 DKU_DSS_URL=https://your-instance.dataiku.com
