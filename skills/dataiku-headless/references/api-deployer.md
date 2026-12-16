@@ -37,6 +37,15 @@ default to run the saved-query snapshot in the deployed package.
    Inspect health messages and wait for readiness before testing; keep tracking the
    existing update rather than resubmitting it. A healthy deployment does not prove prediction quality;
    run representative endpoint test queries when execution validation is requested.
+8. To delete an API deployment, inspect it first with `deployer.get_deployment` to
+   confirm serving state. Prefer disabling it with `deployer.update_deployment(enabled=false)`
+   and applying via `deployer.start_update` before calling `deployer.delete_deployment`,
+   or pass `disable_first=true` only when the user explicitly requests tearing down an
+   active deployment. Use `ignore_pre_delete_errors=true` only when pre-delete cleanup
+   fails and the user wants to force-remove the Deployer record (this can leave orphaned
+   resources on the API node, Kubernetes, or managed infrastructure). After deployments
+   are removed, delete individual service versions with `deployer.delete_published_version`
+   or the entire published service container with `deployer.delete_published_item`.
 
 ## Test deployed endpoints
 
@@ -138,7 +147,7 @@ records and incur normal serving costs.
 For Design service authoring and package publication, use [API Services](./api-services.md).
 
 Advanced traffic splits, endpoint authentication,
-API key handling, infrastructure provisioning and deployment deletion are not
+API key handling, and infrastructure provisioning are not
 exposed. Use the Dataiku UI for these operations; inspect deployment failures with
 `deployer.get_update`, adding `include_logs=true` when needed.
 Never return raw light status: it can contain service and inherited API keys.

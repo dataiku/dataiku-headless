@@ -670,7 +670,7 @@ async def delete_deployer_published_item(
     deployer_type: DeployerType,
     source_id: str,
 ) -> dict:
-    """Delete a published project or API service from Deployer after its deployments are removed."""
+    """Delete an entire published project or API service container from Deployer after its deployments are removed."""
     source_id = require_path_segment(source_id, "source_id")
 
     def _run(deployer):

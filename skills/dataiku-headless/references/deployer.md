@@ -58,9 +58,10 @@ Build the underlying Flow and models with Cobuild; use the Design
   `false` so active deployments must be explicitly disabled or opted in before
   deletion; those flags are rejected for Project deployments.
 - `deployer.delete_published_version` deletes one published project bundle or API
-  service version from Deployer.
-- `deployer.delete_published_item` deletes a published project or API service from
-  Deployer after its deployments have been removed.
+  service version (`version`) from a published item (`source_id`) on Deployer.
+- `deployer.delete_published_item` deletes an entire published project or API
+  service container (`source_id`) from Deployer after all of its deployments have
+  been removed.
 
 Keep `ignore_warnings=false` on the initial `deployer.create_deployment` or
 `deployer.update_deployment` call. If governance rejects it, inspect the
@@ -89,6 +90,23 @@ Completion of a future alone does not establish a healthy deployed service/proje
 If a request times out, is cancelled, returns no future ID, or fails after submission,
 inspect deployment state and update history before retrying. Do not resubmit an
 uncertain update. Reconnect to the same configured instance when resuming.
+
+## Deletion order and recovery
+
+1. Inspect before deleting: use `deployer.get_deployment` and
+   `deployer.get_published_item` to verify active traffic, associated deployments,
+   and whether a published version is still referenced.
+2. Delete in dependency order: remove deployments first (`deployer.delete_deployment`),
+   then delete individual versions (`deployer.delete_published_version`) if pruning
+   specific releases, or delete the entire published project/service container
+   (`deployer.delete_published_item`) once no deployments remain.
+3. Respect node boundaries: deleting on Deployer does not delete exported bundles or
+   API packages on Design, and `deployer.delete_deployment` for Project Deployer
+   does not delete the deployed project on the Automation node (delete that project
+   separately in the Automation UI).
+4. After a timeout or uncertain error on a delete operation, re-read
+   `deployer.list_deployments`, `deployer.get_published_item`, or
+   `deployer.list_published_items` on the same instance before retrying.
 
 ## Coverage limits
 

@@ -47,11 +47,17 @@ Stages are infrastructure metadata, not configured instance types.
 7. When project/output validation is needed, switch to the configured Automation
    instance, discover the actual deployed project and inspect it with the project,
    dataset and scenario guides. Deployer success does not establish output parity.
-8. To clean up Deployer resources, use `deployer.delete_deployment` (removes the
-   Deployer record only; does not delete the project on Automation),
-   `deployer.delete_published_version` (removes a published bundle), and
-   `deployer.delete_published_item` (removes the published project once no
-   deployments remain).
+8. To clean up a project deployment, inspect `deployer.get_deployment` and
+   `deployer.get_published_item` first, then delete in order:
+   - `deployer.delete_deployment` removes the Deployer deployment record only; it
+     does not delete the deployed project on Automation (remove that project in
+     the Automation UI if needed).
+   - `deployer.delete_published_version` removes one published bundle (`version`)
+     after verifying no deployment still depends on it.
+   - `deployer.delete_published_item` removes the entire published project
+     container (`source_id`) once all of its deployments are deleted.
+   - To remove the exported bundle on Design as well, switch to the Design profile
+     and use `delete_project_bundle` per [Project Bundles](./project-bundles.md).
 
 Use the Project Deployer UI for infrastructure and deployment configuration changes
 beyond the operations above.
