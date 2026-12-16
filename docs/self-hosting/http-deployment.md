@@ -14,6 +14,10 @@ Authenticated users can select an instance from the catalog, but cannot add or
 delete entries. The MCP server does not store Dataiku API keys: it forwards the
 identity provider's ID token to Dataiku, which applies the user's normal permissions.
 
+The instance catalog is not an authorization list: any authenticated user can
+select an entry, and Dataiku decides what that user may do. `configure_instance` and
+`delete_instance` are therefore disabled in HTTP mode.
+
 Clients sign in through their identity provider when connecting from an agent
 harness such as Codex or Claude.
 
@@ -49,21 +53,23 @@ expires.
 
 ## Deploy the server
 
+### Prepare the host and authentication
+
 Before starting, prepare:
 
 - a server with DNS and HTTPS, either directly or through a reverse proxy;
 - network access from that server to the identity provider and every configured
   Dataiku URL;
-- an OIDC web application with a client ID and secret; and
-- administrator access to configure JWT authentication on each Dataiku instance.
+- an OIDC web application with a client ID and secret, following the
+  [identity-provider setup](#identity-provider-setup); and
+- [JWT trust configured](#configure-dataiku-to-trust-provider-id-tokens) on each
+  Dataiku instance, which requires administrator access.
 
 If using a reverse proxy, forward the original scheme and host. Route the whole
 public origin to the MCP server: OAuth metadata, login, callback, consent, and token
 endpoints are served outside the configured MCP path.
 
-Complete the [identity-provider setup](#identity-provider-setup) and configure
-[Dataiku JWT trust](#configure-dataiku-to-trust-provider-id-tokens) for every
-Dataiku instance.
+### Create the configuration
 
 Copy the configuration example, then restrict the settings file because it
 contains an OAuth client secret:
@@ -72,26 +78,10 @@ contains an OAuth client secret:
 mkdir -p ~/.dataiku
 cp .dataiku/http-config.json.example ~/.dataiku/http-config.json
 chmod 600 ~/.dataiku/http-config.json
-uv run --quiet --locked --script runtime/run_mcp.py --transport http
 ```
 
-The default destination is `~/.dataiku/http-config.json`; use
-`--settings-path PATH` to choose another file.
-
-The settings file has three sections:
-
-- `server` controls the listening address, MCP path, and externally visible URL.
-  Set `public_url` to the public HTTPS origin, such as `https://mcp.example`, and
-  `path` to `/mcp`. Clients connect to `https://mcp.example/mcp`; the provider
-  redirects back to `https://mcp.example/auth/callback`.
-- `auth` configures the identity provider's `issuer`, the web application's
-  `client_id` and `client_secret`, and login `scopes` (default: `openid email`).
-  Include `openid` and any identity claims needed for Dataiku user mapping.
-  `extra_authorize_params` supplies provider-specific login options described below.
-- `dss_instances` lists the Dataiku endpoints users may select. Each entry requires
-  an explicit `instance_type`: `design`, `automation`, `deployer`, `govern`, or
-  `agent-management`. Govern profiles support discovery only over HTTP; executing
-  Govern operations requires stdio.
+Edit `~/.dataiku/http-config.json` with your public URL, identity-provider
+credentials, and Dataiku instances:
 
 ```json
 {
@@ -116,16 +106,37 @@ The settings file has three sections:
 }
 ```
 
-Authentication, transport, and instance settings are loaded at startup, so restart
-the server after changing them. User selections are stored separately in
-`~/.dataiku/http-config.state.json`, or beside a custom settings file with its
-suffix replaced by `.state.json`. Use `--state-path PATH` to choose another
-location. Headless creates this file as users call `switch_instance`; its directory
-must be writable by the server, while the settings file can remain read-only.
+The settings file has three sections:
 
-The instance catalog is not an authorization list: any authenticated user can
-select an entry, and Dataiku decides what that user may do. `configure_instance` and
-`delete_instance` are therefore disabled in HTTP mode.
+- `server`: set the listening address and port, `path` to `/mcp`, and `public_url`
+  to the public HTTPS origin, such as `https://mcp.example`. Clients connect to
+  `https://mcp.example/mcp`; the provider redirects back to
+  `https://mcp.example/auth/callback`.
+- `auth`: enter the provider's `issuer` and the web application's `client_id` and
+  `client_secret`. Login `scopes` default to `openid email`; include `openid` and
+  any additional scopes needed for user mapping or refresh access. Provider-specific
+  login options go in `extra_authorize_params`, as described below.
+- `dss_instances`: add each Dataiku URL users may select and its `instance_type`:
+  `design`, `automation`, `deployer`, `govern`, or `agent-management`.
+  Govern profiles support discovery only over HTTP; executing Govern operations
+  requires stdio.
+
+### Start the server
+
+From the repository directory, run:
+
+```bash
+uv run --quiet --locked --script runtime/run_mcp.py --transport http
+```
+
+Use `--settings-path PATH` to select a configuration file other than
+`~/.dataiku/http-config.json`. Restart the server after changing its configuration.
+
+Headless creates `~/.dataiku/http-config.state.json` to store users' instance
+selections. With a custom settings file, the state file sits beside it with the
+suffix replaced by `.state.json`; use `--state-path PATH` to choose another
+location. The state directory must be writable by the server. The configuration
+file can remain read-only.
 
 ## Distribute the interactive OAuth plugin
 
