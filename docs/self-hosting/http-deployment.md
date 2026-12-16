@@ -4,69 +4,69 @@
 > Deploying the Dataiku Headless MCP server over Streamable HTTP is not officially
 > supported by Dataiku.
 
-Run Headless as a centrally managed HTTPS service with network access to your
-Dataiku instances. Hosting on AWS, GCP, or another platform does not change the
-OIDC setup. Configure one identity provider per Headless deployment.
+Streamable HTTP runs Dataiku Headless as a centrally managed service, rather than
+as a local process on each user's computer. An infrastructure administrator deploys
+the MCP server on a host that users can reach, exposes it through HTTPS, and gives
+it network access to one or more Dataiku instances.
 
-## Authentication model
+The administrator also configures OAuth and a catalog of those Dataiku instances.
+Authenticated users can select an instance from the catalog, but cannot add or
+delete entries. The MCP server does not store Dataiku API keys: it forwards the
+identity provider's ID token to Dataiku, which applies the user's normal permissions.
 
-Headless authenticates the user with the provider's signed **ID token**, then
-forwards that exact ID token to Dataiku. Dataiku independently verifies the token,
-maps its identity claim to an existing user, and applies that user's permissions.
-There is no OBO/RFC 8693 exchange, token-type selector, or Dataiku API key in HTTP
-configuration. Headless does not sign new Dataiku credentials.
-
-Clients authenticate through Headless's OAuth login flow. FastMCP handles consent,
-PKCE, and sessions. The agent holds a Headless-issued MCP access token; Headless
-resolves it to the provider ID token on each request. The provider access token is
-not forwarded. Independently obtained provider ID tokens are not accepted at the
-MCP endpoint, even if their signature and audience are valid. Custom clients must
-also complete Headless's OAuth flow.
-
-Headless checks the provider signature, issuer, OAuth client audience, subject,
-issued-at time, and expiry. The verifier currently uses RS256; configure the
-provider to sign ID tokens with RS256. A string or array `aud` must include the configured
-client ID. Login scopes such as `openid email` request identity claims; ID tokens
-need not contain an API `scope` or `scp` claim. API access tokens, including
-JWT-shaped tokens meant for Graph or Okta APIs, are not supported credentials.
-
-For each authenticated tool call, middleware binds the verified ID token to the
-request after checking instance policy. Tools that contact Dataiku send it through
-the Dataiku SDK as a JWT bearer credential. `(iss, sub)`
-identifies the user within Headless. Instance selection is per user; all selectable
-instances must trust the same provider and OAuth client audience. Switching an
-instance does not change the token's audience or permissions. The catalog is not
-an authorization list: Dataiku decides what the authenticated user can do.
-
-When available, FastMCP can refresh upstream credentials. ID-token expiry is
-checked independently of access-token expiry. If no valid ID token can be renewed,
-reauthenticate. There is no fallback to the provider access token. Providers may
-require additional consent or scopes to issue refresh tokens; without one, expect
-to sign in again when the ID token expires.
+Clients sign in through their identity provider when connecting from an agent
+harness such as Codex or Claude.
 
 | | Stdio | Streamable HTTP |
 | --- | --- | --- |
-| Deployment | Local process | Shared remote service |
-| Dataiku credential | API key or Code Studio ticket | Provider ID token |
-| Instance catalog | Local configuration | Administrator managed |
-| Active instance | Process-wide | Per authenticated user |
-| Workstation files | Accessible locally | Unavailable on the remote host |
+| Deployment | Local process started by a plugin | Shared remote service |
+| MCP authentication | Local process boundary | OAuth access token |
+| Dataiku authentication | API key or Code Studio ticket | Provider ID token |
+| Active instance | Process-wide | Selected per authenticated user |
+| Local file operations | Can read/write workstation paths | Cannot access caller workstation paths |
 
-Local CSV exports, workstation uploads, project-library writes, and local plugin
-sources cannot access the caller's filesystem over HTTP. Consult the matching
-skill reference for alternatives. Govern execution remains stdio-only.
+Streamable HTTP runs on the shared server, not the user's workstation. Tools that
+need a caller-supplied local path—such as local CSV export, file upload,
+project-library writes, or local plugin sources—are unavailable. Follow the
+object-specific skill guidance for supported HTTP alternatives.
+
+## How a request reaches Dataiku
+
+1. The client starts an OAuth login with the MCP server, which redirects the user
+   to the configured identity provider and handles the callback.
+2. The MCP server verifies the provider's ID token and gives the client an MCP
+   access token for subsequent requests.
+3. For each tool call, the server identifies the user and resolves the Dataiku
+   instance they selected.
+4. For calls to Dataiku, the server sends the verified provider ID token.
+5. Dataiku verifies the token, maps its identity to an existing Dataiku user, and
+   applies that user's normal permissions.
+
+Configure every Dataiku instance in the catalog to trust the same identity
+provider and OAuth client. Headless renews credentials when the provider supplies
+a usable refresh token; otherwise, users must sign in again when their ID token
+expires.
 
 ## Deploy the server
 
-Prepare DNS/HTTPS, network access from Headless to Dataiku and the identity
-provider, an OIDC web client, and administrator access to Dataiku JWT settings.
-When using a reverse proxy, preserve the original scheme and host and forward the
-**whole public origin**, not just `/mcp`: OAuth metadata, consent, login, callback,
-and token endpoints live outside the MCP path. Do not put a separate interactive
-login wall in front of those endpoints.
+Before starting, prepare:
 
-Register `https://mcp.example/auth/callback` as the web client's exact redirect URI.
-Copy one of the examples and protect the file because it holds a client secret:
+- a server with DNS and HTTPS, either directly or through a reverse proxy;
+- network access from that server to the identity provider and every configured
+  Dataiku URL;
+- an OIDC web application with a client ID and secret; and
+- administrator access to configure JWT authentication on each Dataiku instance.
+
+If using a reverse proxy, forward the original scheme and host. Route the whole
+public origin to the MCP server: OAuth metadata, login, callback, consent, and token
+endpoints are served outside the configured MCP path.
+
+Complete the [identity-provider setup](#identity-provider-setup) and configure
+[Dataiku JWT trust](#configure-dataiku-to-trust-provider-id-tokens) for every
+Dataiku instance.
+
+Copy the configuration example, then restrict the settings file because it
+contains an OAuth client secret:
 
 ```bash
 mkdir -p ~/.dataiku
@@ -75,22 +75,23 @@ chmod 600 ~/.dataiku/http-config.json
 uv run --quiet --locked --script runtime/run_mcp.py --transport http
 ```
 
-Use `--settings-path PATH` to override `~/.dataiku/http-config.json`.
-User selections default to a sibling file with the settings suffix replaced by
-`.state.json`: `~/.dataiku/http-config.state.json` for the default settings path.
-Use `--state-path PATH` to place this writable state elsewhere, for example when
-mounting the operator settings read-only:
+The default destination is `~/.dataiku/http-config.json`; use
+`--settings-path PATH` to choose another file.
 
-```bash
-uv run --quiet --locked --script runtime/run_mcp.py --transport http \
-  --settings-path /etc/dataiku/http-config.json \
-  --state-path /var/lib/dataiku/http-config.state.json
-```
+The settings file has three sections:
 
-`--state-path` is only valid with `--transport http`. Settings and state must
-resolve to different files.
-
-Configure OIDC authentication:
+- `server` controls the listening address, MCP path, and externally visible URL.
+  Set `public_url` to the public HTTPS origin, such as `https://mcp.example`, and
+  `path` to `/mcp`. Clients connect to `https://mcp.example/mcp`; the provider
+  redirects back to `https://mcp.example/auth/callback`.
+- `auth` configures the identity provider's `issuer`, the web application's
+  `client_id` and `client_secret`, and login `scopes` (default: `openid email`).
+  Include `openid` and any identity claims needed for Dataiku user mapping.
+  `extra_authorize_params` supplies provider-specific login options described below.
+- `dss_instances` lists the Dataiku endpoints users may select. Each entry requires
+  an explicit `instance_type`: `design`, `automation`, `deployer`, `govern`, or
+  `agent-management`. Govern profiles support discovery only over HTTP; executing
+  Govern operations requires stdio.
 
 ```json
 {
@@ -102,84 +103,29 @@ Configure OIDC authentication:
   },
   "auth": {
     "issuer": "https://idp.example",
-    "scopes": [
-      "openid",
-      "email"
-    ],
-    "client_id": "your-login-client-id",
-    "client_secret": "replace-with-secret"
+    "client_id": "replace-with-client-id",
+    "client_secret": "replace-with-secret",
+    "scopes": ["openid", "email"]
   },
   "dss_instances": {
     "prod": {
       "url": "https://dataiku.example",
-      "instance_type": "design"
+      "instance_type": "automation"
     }
   }
 }
 ```
 
-`client_id` is also the required ID-token audience. Headless loads discovery from
-`<issuer>/.well-known/openid-configuration`, requires the discovered issuer to
-exactly match the configured issuer, and obtains the signing-key URL from its
-`jwks_uri`. FastMCP strictly validates the required OIDC discovery metadata.
-Missing metadata, issuer mismatch, or discovery failure prevents
-startup. There is no separately configured audience or signing-key URL.
+Authentication, transport, and instance settings are loaded at startup, so restart
+the server after changing them. User selections are stored separately in
+`~/.dataiku/http-config.state.json`, or beside a custom settings file with its
+suffix replaced by `.state.json`. Use `--state-path PATH` to choose another
+location. Headless creates this file as users call `switch_instance`; its directory
+must be writable by the server, while the settings file can remain read-only.
 
-`scopes` defaults to `openid email` and must include `openid`. Add `profile` or
-provider-supported refresh scopes if needed. No token API-scope requirement is
-configured. `client_id`, `client_secret`, and `server.public_url` are required.
-Every HTTP client obtains a Headless session through OAuth; there is no direct
-provider-token mode.
-
-`extra_authorize_params` is an optional string-to-string object, empty by default.
-It adds provider-specific parameters only to the upstream authorization URL, not
-to token/refresh requests or MCP client callbacks. For example:
-
-```json
-"extra_authorize_params": {
-  "access_type": "offline"
-}
-```
-
-Use `scopes` for scope requests. The following protocol-controlled keys are
-rejected: `client_id`, `client_secret`, `redirect_uri`, `response_type`,
-`response_mode`, `scope`, `state`, `nonce`, `code_challenge`,
-`code_challenge_method`, `code_verifier`, `resource`, `request`, and `request_uri`.
-Use string values even for provider parameters that represent booleans.
-
-Settings and selection state load at startup; restart after manually editing
-either file. The settings file contains transport, OIDC, and instance-catalog
-configuration. Headless never writes it. Instance switches use the startup catalog
-and atomically save only selection state, with owner-only file permissions:
-
-```json
-{
-  "user_selections": {
-    "https://idp.example": {
-      "provider-subject": "prod"
-    }
-  }
-}
-```
-
-A missing state file starts with no selected instances; Headless creates it on the
-first successful switch. Invalid existing state prevents startup. A selection for
-a removed instance is retained but leaves that user without an active instance;
-use `list_instances` and `switch_instance` to choose another. State contains user
-identifiers and instance names, without OAuth credentials or tokens. The server
-process needs write permission on its state directory for atomic replacement.
-
-This file-backed state supports **one server process**. Changes made directly to
-the state file while the process runs are not loaded and can be overwritten by a
-switch. `configure_instance` and `delete_instance` are disabled over HTTP. Strict
-configuration validation rejects unknown fields. Keep keys, secrets, and tokens
-out of agent conversations.
-
-When upgrading from the combined file, stop Headless, move the existing
-`user_selections` object into a separate state file in the shape above, and remove
-it from the operator settings before restarting. If selections do not need to be
-preserved, remove the field and let users select instances again. There is no
-automatic migration or fallback to the combined format.
+The instance catalog is not an authorization list: any authenticated user can
+select an entry, and Dataiku decides what that user may do. `configure_instance` and
+`delete_instance` are therefore disabled in HTTP mode.
 
 ## Distribute the interactive OAuth plugin
 
@@ -200,180 +146,95 @@ uv run python scripts/build_http_plugin.py \
 3. Users install the rendered `headless-http` plugin. Its setup skill completes
    OAuth, chooses an administrator-managed instance, and verifies access.
 
-The ZIP keeps its `dataiku-headless-http/` root. The plugin identifier is
-`headless-http`, distinct from the public stdio plugin's `headless` identifier.
-The HTTP server key is `dku` in every manifest to fit Bedrock's tool-name limit.
-
-The rendered catalog maps `dataiku-headless-http` to `headless-http`. Publish it
-in the same private marketplace, then have Claude Code users refresh that
-marketplace and run `/plugin install headless-http@<marketplace-name>` once.
-Administrators must update managed settings. Other clients should replace the
-old plugin installation. Authenticate the `dku` server when prompted.
-
-The renderer does not modify this stdio-first source checkout or copy Dataiku
-credentials, OAuth secrets, or the HTTP deployment configuration. Keep only one
-Dataiku MCP server enabled in each client: disable the public stdio plugin before
-installing this interactive-OAuth HTTP plugin.
-
 ## Identity-provider setup
 
-All examples use a confidential OIDC web application, authorization-code login,
-and the callback above. The snippets below illustrate selected **ID-token claims**,
-not complete tokens; actual tokens must include valid signatures and timestamps.
-Headless discovers the signing-key URL automatically. Use the provider's discovery
-document to obtain the same URL when configuring JWT trust in Dataiku.
+Create a confidential OIDC web application and register
+`<public-url>/auth/callback` as its redirect URI. Configure the provider to sign ID
+tokens with RS256. Headless discovers the provider's endpoints and signing keys
+from its issuer URL.
 
 ### Google
 
-Create a Web application OAuth client in Google Auth Platform, configure its
-consent/audience settings, and register the callback. Configure OIDC with:
+1. Create a **Web application** OAuth client in Google Auth Platform and configure
+   the consent screen and audience for your users.
+2. Add the redirect URI and copy the client ID and secret into `auth`.
+3. Set `issuer` to `https://accounts.google.com` and request `openid email`.
+4. To request refresh access, add
+   `"extra_authorize_params": {"access_type": "offline"}` to `auth`.
+   If Google requires renewed consent to issue a refresh token, include
+   `"prompt": "consent"` in that object. Remove that option and restart once it is no longer
+   needed; it prompts users on every login while configured.
 
-- `issuer`: `https://accounts.google.com`
-- `client_id`: your `*.apps.googleusercontent.com` ID
-- `scopes`: `["openid", "email"]`
-
-```json
-{"iss":"https://accounts.google.com","aud":"123.apps.googleusercontent.com","sub":"10769150350006150715113082367","email":"alice@example.com","email_verified":true}
-```
-
-The separate Google access token is typically opaque and is not the credential
-Dataiku receives. Enforce verified-email and Workspace-domain policies where
-required; requesting an email or suggesting a domain is not itself an allow-list.
 See [Google OpenID Connect](https://developers.google.com/identity/openid-connect/openid-connect).
 
 ### Microsoft Entra ID
 
-Create one single-tenant web app registration, register the callback, and create a
-client secret. There is no downstream Dataiku API registration, exposed API scope,
-or OBO permission to configure. Use the same OIDC model:
+In **Microsoft Entra admin center → App registrations**:
 
-```json
-{
-  "issuer": "https://login.microsoftonline.com/TENANT-ID/v2.0",
-  "scopes": [
-    "openid",
-    "email",
-    "profile"
-  ],
-  "client_id": "LOGIN-APP-ID",
-  "client_secret": "replace-with-secret"
-}
-```
+1. Create a single-tenant registration for the MCP server.
+2. Under **Authentication**, add `<public-url>/auth/callback` as a **Web** redirect
+   URI.
+3. Under **Certificates & secrets**, create a client secret and store its value
+   securely for the MCP settings file.
+4. Set `issuer` to `https://login.microsoftonline.com/<tenant-id>/v2.0` and use the
+   registration's Application (client) ID and secret in `auth`.
+5. Request `openid email profile`, adding `offline_access` for refresh access.
 
-Substitute your actual tenant ID in the issuer URL. The ID-token
-`aud` is the **login app's client ID**, not a Dataiku API or Microsoft Graph ID.
-
-```json
-{"iss":"https://login.microsoftonline.com/TENANT/v2.0","aud":"LOGIN-APP-ID","sub":"app-specific-subject","oid":"user-object-id","tid":"TENANT","preferred_username":"alice@example.com"}
-```
-
-`email` is not guaranteed to be available or appropriate as a durable identifier;
-`preferred_username` is mutable and is not necessarily an email address. `oid` is
-an immutable user identifier within a tenant, but only use it for Dataiku mapping
-if the corresponding Dataiku user field actually contains that value. Select and
-provision the mapping explicitly. See [Entra ID-token claims](https://learn.microsoft.com/en-us/entra/identity-platform/id-token-claims-reference).
+Choose a claim that matches your Dataiku users: Entra's `sub` is specific to the
+application, and `email` may be absent. See Microsoft's [ID-token claims reference](https://learn.microsoft.com/en-us/entra/identity-platform/id-token-claims-reference)
+and [offline access guidance](https://learn.microsoft.com/en-us/entra/identity-platform/scopes-oidc#the-offline_access-scope).
 
 ### Okta
 
-Create an OIDC Web Application and use the built-in **org authorization server**
-for this identity-only setup. Configure OIDC with issuer
-`https://YOUR-ORG.okta.com`, the web application's client ID, and its secret. Signing keys are discovered
-automatically. Request `openid email profile` as needed.
+1. Create an **OIDC Web Application**, enable Authorization Code, and add the
+   redirect URI.
+2. Set `issuer` to your org authorization server, such as
+   `https://YOUR-ORG.okta.com`, and use the application's client ID and secret.
+   If using a custom authorization server, use its issuer URL instead.
+3. Request `openid email profile` as needed. For refresh access, also request
+   `offline_access` and enable **Refresh Token** as an application grant.
 
-```json
-{"iss":"https://YOUR-ORG.okta.com","aud":"LOGIN-CLIENT-ID","sub":"00u-example-user","email":"alice@example.com"}
-```
-
-No custom authorization server/API Access Management is needed just to obtain an
-OIDC ID token. If your organization already uses a custom authorization server,
-use its exact issuer instead. Org-server **access tokens** are
-for Okta, must be treated as opaque, and are not forwarded even if they look like
-JWTs. See [Okta authorization servers](https://developer.okta.com/docs/concepts/auth-servers/).
+See [Okta authorization servers](https://developer.okta.com/docs/concepts/auth-servers/)
+and [refresh-token configuration](https://developer.okta.com/docs/guides/refresh-tokens/main/).
 
 ### Keycloak
 
-Create a confidential OpenID Connect client, enable Standard Flow, and register
-the callback. Use OIDC with issuer
-`https://auth.example/realms/REALM`, the login client ID, and its secret. Signing keys are discovered automatically. Include the appropriate `email`/`profile` client scopes and
-mappers when those claims are used for Dataiku mapping.
+1. Create a confidential OpenID Connect client, enable **Standard Flow**, and add
+   the redirect URI.
+2. Set `issuer` to `https://auth.example/realms/<realm>` and use the client's ID
+   and secret.
+3. Include the `email` and `profile` client scopes and claim mappers needed for
+   Dataiku user mapping.
 
-```json
-{"iss":"https://auth.example/realms/REALM","aud":"headless-login","sub":"keycloak-user-id","preferred_username":"alice","email":"alice@example.com"}
-```
+Ordinary refresh follows the realm's session policy. Request `offline_access`
+only when you need offline sessions that can outlive the user's login session.
+See [Keycloak clients and session settings](https://www.keycloak.org/docs/latest/server_admin/).
 
-The ID token normally targets the login client. Access-token audience mappers,
-lightweight access tokens, and token-exchange settings are not needed for this
-ID-token flow. See [Keycloak OIDC clients and client scopes](https://www.keycloak.org/docs/latest/server_admin/).
+## Configure Dataiku to trust provider ID tokens
 
-## Refresh access and consent
+Configure each Dataiku instance with values from the identity provider's ID token:
 
-Headless already supports renewing provider credentials when a refresh token is
-available. Obtaining that refresh token is a separate step during initial login:
-requesting `openid email` alone does not universally request refresh access.
-There is no automatic offline-access request or forced re-consent.
-
-| Provider | Administrator configuration |
+| Dataiku setting | Purpose |
 | --- | --- |
-| Google | Add `"extra_authorize_params": {"access_type": "offline"}`. |
-| Entra v2 | Include `offline_access` in `scopes`, alongside `openid` and needed identity scopes. |
-| Okta | Include `offline_access` in `scopes` and enable Refresh Token as an allowed application grant. |
-| Keycloak | Normal refresh follows session policy. Requesting `offline_access` asks for an offline token with different session/logout semantics; it is not required merely for ordinary session refresh. |
+| Issuer | Must exactly match the token's `iss` claim |
+| JWKS URI | Supplies the public keys used to verify its signature |
+| Audience | The web application's client ID |
+| Scope | Leave empty for ID tokens |
+| Alternative subject claim | Selects a claim other than `sub` for user mapping |
+| Subject match | Chooses whether the claim matches the Dataiku user's login or email |
 
-For Google, a previously approved grant or lost refresh token may require deliberate
-re-consent. Administrators can temporarily configure:
-
-```json
-"extra_authorize_params": {
-  "access_type": "offline",
-  "prompt": "consent"
-}
-```
-
-A configured `prompt` applies to every authorization request until removed and the
-service restarted. It is not a one-time automatic recovery mechanism. Google may
-not return a refresh token on every login; persist issued refresh credentials.
-Provider consent is distinct from FastMCP's consent identifying the MCP client.
-
-See [Google refresh tokens and re-consent](https://developers.google.com/identity/openid-connect/openid-connect#refresh-tokens),
-[Entra offline access](https://learn.microsoft.com/en-us/entra/identity-platform/scopes-oidc#the-offline_access-scope),
-[Okta refresh-token configuration](https://developer.okta.com/docs/guides/refresh-tokens/main/),
-and [Keycloak offline access](https://www.keycloak.org/docs/latest/server_admin/index.html#_offline-access).
-
-The provider controls issuance, expiry, rotation, and revocation. Configuration is
-a request, not a guarantee of refresh access. Headless uses FastMCP's existing
-renewal and rotation handling; this does not add a token-exchange service or extend
-any token lifetime. Missing, revoked, or unusable refresh credentials require
-reauthentication. Renewing an access token alone cannot replace an expired ID
-token: Headless must obtain and validate a renewed ID token before calling Dataiku.
-
-## Configure Dataiku JWT trust and user mapping
-
-Configure **each** Dataiku instance to trust the forwarded provider ID token:
-
-| Setting | Value |
-| --- | --- |
-| Issuer | Exact token `iss` |
-| JWKS URI | Provider public signing keys |
-| Audience | Login application's client ID (the ID-token audience) |
-| API scope | No API-scope requirement for ID tokens |
-| Subject claim | `sub`, or the chosen `alternativeSubjectClaimKey` |
-| Subject match | Dataiku user login (`LOGIN`) or email (`EMAIL`) |
-
-Headless always enforces the configured audience. Confirm whether your Dataiku
-release also enforces its audience setting; do not rely on that check being
-present in every release.
-
-For releases exposing these settings through general settings, an administrator
-can update `jwtAuthSettings` from a Dataiku Python environment. Review the existing
-settings first and preserve unrelated configuration. Example for Google, where
-email is deliberately chosen to match provisioned Dataiku users:
+From a jupyter notebook in Dataiku, an administrator can update `jwtAuthSettings`
+through general settings. Record the previous value before saving. This example
+uses Google and matches the token's `email` claim to existing Dataiku users:
 
 ```python
 import dataiku
 
-settings = dataiku.api_client().get_general_settings()
+admin = dataiku.api_client()
+settings = admin.get_general_settings()
 raw = settings.get_raw()
-previous = dict(raw.get("jwtAuthSettings") or {})  # retain for rollback
+previous = dict(raw.get("jwtAuthSettings") or {})
+
 raw["jwtAuthSettings"] = {
     **previous,
     "enabled": True,
@@ -385,24 +246,24 @@ raw["jwtAuthSettings"] = {
     "alternativeSubjectClaimKey": "email",
     "subjectMatch": "EMAIL",
 }
+
 settings.save()
 ```
 
-`alternativeSubjectClaimKey` selects a claim; `subjectMatch` selects the Dataiku
-user field it must equal. Without an alternative, use the standard `sub`. Do not
-assume all providers' subjects equal a login or email, or that every user has every
-optional claim. Ensure the claim comes from the signed token and is governed by
-your identity-provider policies. For email mapping, establish verification and
-account-lifecycle rules; a signed email is not necessarily a verified or immutable
-email. `alternativeSubjectClaimKey` availability depends on the Dataiku release;
-check your deployed version's settings. This server does not provision users or
-modify JWT trust automatically.
+For another provider, use its issuer, signing-key URL, and client ID. The signing-key
+URL is the `jwks_uri` in its OIDC discovery document.
+
+`alternativeSubjectClaimKey` chooses the token claim; `subjectMatch` chooses the
+Dataiku user field: `LOGIN` or `EMAIL`. Without an alternative claim, Dataiku uses
+`sub`. Choose a claim present in your users' ID tokens that matches their existing
+Dataiku accounts. For email mapping, ensure the provider verifies users' email
+addresses. Headless checks the token audience; Dataiku's audience enforcement
+depends on the deployed release.
 
 ## Verify the deployment
 
-Complete a real login and run `list_instances`, `switch_instance`, then
-`get_current_instance` and a read allowed on that instance type. Confirm Dataiku
-sees the intended user and rejects unauthorized operations. Verify renewal or
-reauthentication after ID-token expiry. Test each configured Dataiku instance's
-trust. Automated tests use signed fixtures, not live provider credentials; they
-do not establish that a particular tenant or Dataiku deployment is configured.
+Sign in from a client, run `list_instances`, select an instance with
+`switch_instance`, and check `get_current_instance`. Run a read operation supported
+by that instance type and confirm Dataiku sees the intended user and permissions.
+Repeat for each configured instance, and check that users can renew their session
+or sign in again when it expires.
