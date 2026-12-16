@@ -138,6 +138,9 @@ suffix replaced by `.state.json`; use `--state-path PATH` to choose another
 location. The state directory must be writable by the server. The configuration
 file can remain read-only.
 
+Run one Headless process per settings and state file. Processes that share a
+state file overwrite each other's instance selections.
+
 ## Distribute the interactive OAuth plugin
 
 The public `headless` marketplace plugin starts its own stdio server and
