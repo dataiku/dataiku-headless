@@ -25,6 +25,10 @@ from fastmcp.utilities.auth import decode_jwt_payload
 from mcp.server.auth.provider import AuthorizationParams
 from mcp.shared.auth import OAuthClientInformationFull
 
+# Tolerate small clock differences between the identity provider and this host
+# when checking that a token is already valid (iat/nbf). Expiry stays strict.
+CLOCK_SKEW_SECONDS = 60
+
 
 class IDTokenVerifier(JWTVerifier):
     """Require the OIDC identity and lifetime claims in addition to JWT checks."""
@@ -43,11 +47,15 @@ class IDTokenVerifier(JWTVerifier):
                 or not math.isfinite(value)
             ):
                 return None
-        if claims["iat"] > now:
+        if claims["iat"] > now + CLOCK_SKEW_SECONDS:
             return None
         if "nbf" in claims:
             nbf = claims["nbf"]
-            if not isinstance(nbf, (int, float)) or isinstance(nbf, bool) or nbf > now:
+            if (
+                not isinstance(nbf, (int, float))
+                or isinstance(nbf, bool)
+                or nbf > now + CLOCK_SKEW_SECONDS
+            ):
                 return None
         if not isinstance(claims.get("sub"), str) or not claims["sub"]:
             return None

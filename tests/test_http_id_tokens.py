@@ -97,6 +97,12 @@ def test_invalid_id_tokens_are_rejected(signing_keys, changes):
     )
 
 
+@pytest.mark.parametrize("claim", ["iat", "nbf"])
+def test_small_clock_skew_is_tolerated(signing_keys, claim):
+    token = signed_token(signing_keys, **{claim: int(time.time()) + 30})
+    assert asyncio.run(verifier(signing_keys).verify_token(token)) is not None
+
+
 @pytest.mark.parametrize("audience", ["login-client", ["login-client", "dataiku"]])
 def test_id_tokens_need_no_api_scopes_and_support_audience_arrays(
     signing_keys, audience
