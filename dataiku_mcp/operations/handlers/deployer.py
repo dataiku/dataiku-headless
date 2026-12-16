@@ -595,3 +595,92 @@ async def run_deployer_test_queries(
         }
 
     return await _execute(deployer_type, _run)
+
+
+async def delete_deployer_deployment(
+    deployer_type: DeployerType,
+    deployment_id: str,
+    disable_first: Annotated[
+        bool,
+        Field(
+            description="API deployments only. Disable an active API deployment before deleting it; false fails if still enabled."
+        ),
+    ] = False,
+    ignore_pre_delete_errors: Annotated[
+        bool,
+        Field(
+            description="API deployments only. Continue deleting even if pre-delete cleanup fails."
+        ),
+    ] = False,
+) -> dict:
+    """Delete a deployment from Deployer. Project deployment deletion does not delete the project on Automation."""
+    deployment_id = require_path_segment(deployment_id, "deployment_id")
+    if deployer_type == "project" and (disable_first or ignore_pre_delete_errors):
+        raise ValueError(
+            "disable_first and ignore_pre_delete_errors are only supported for API deployments"
+        )
+
+    def _run(deployer):
+        deployment = deployer.get_deployment(deployment_id)
+        if deployer_type == "project":
+            deployment.delete()
+            return {
+                "deployment_id": deployment_id,
+                "status": "deleted",
+                "automation_project_deleted": False,
+            }
+        deployment.delete(
+            disable_first=disable_first,
+            ignore_pre_delete_errors=ignore_pre_delete_errors,
+        )
+        return {
+            "deployment_id": deployment_id,
+            "status": "deleted",
+            "disable_first": disable_first,
+            "ignore_pre_delete_errors": ignore_pre_delete_errors,
+        }
+
+    return await _execute(deployer_type, _run)
+
+
+async def delete_deployer_published_version(
+    deployer_type: DeployerType,
+    source_id: str,
+    version: Version,
+) -> dict:
+    """Delete one published project bundle or API service version from Deployer."""
+    source_id = require_path_segment(source_id, "source_id")
+    version = require_path_segment(version, "version")
+
+    def _run(deployer):
+        if deployer_type == "project":
+            deployer.get_project(source_id).delete_bundle(version)
+        else:
+            deployer.get_service(source_id).delete_version(version)
+        return {
+            "source_id": source_id,
+            "version": version,
+            "status": "deleted",
+        }
+
+    return await _execute(deployer_type, _run)
+
+
+async def delete_deployer_published_item(
+    deployer_type: DeployerType,
+    source_id: str,
+) -> dict:
+    """Delete a published project or API service from Deployer after its deployments are removed."""
+    source_id = require_path_segment(source_id, "source_id")
+
+    def _run(deployer):
+        if deployer_type == "project":
+            deployer.get_project(source_id).delete()
+        else:
+            deployer.get_service(source_id).delete()
+        return {
+            "source_id": source_id,
+            "status": "deleted",
+        }
+
+    return await _execute(deployer_type, _run)

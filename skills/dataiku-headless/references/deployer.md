@@ -9,7 +9,7 @@ Deployer is an instance-level control plane with two independent components:
 Project Deployer sends published project bundles to Automation nodes; API Deployer
 sends published API service versions to API nodes or supported managed infrastructures.
 Deployer may be standalone or enabled locally on a Design or Automation node.
-All 14 operations, including future polling and API endpoint tests, use the schema-backed registry described in [Operations](./operations.md). Deployer operations require a profile declared as type `deployer`.
+All 17 operations, including future polling and API endpoint tests, use the schema-backed registry described in [Operations](./operations.md). Deployer operations require a profile declared as type `deployer`.
 These deployment operations are direct instance-level exceptions to Cobuild routing.
 Build the underlying Flow and models with Cobuild; use the Design
 [API Services guide](./api-services.md) for the API Service exception.
@@ -52,6 +52,15 @@ Build the underlying Flow and models with Cobuild; use the Design
 - `deployer.start_update` applies the saved settings asynchronously. It can replace
   production assets, alter API traffic, or disable an API deployment. Inspect the
   target and saved version first, and execute only within the user's request.
+- `deployer.delete_deployment` deletes a deployment record from Deployer. For
+  Project Deployer, it does not delete the deployed project on the Automation node.
+  For API Deployer, `disable_first` and `ignore_pre_delete_errors` default to
+  `false` so active deployments must be explicitly disabled or opted in before
+  deletion; those flags are rejected for Project deployments.
+- `deployer.delete_published_version` deletes one published project bundle or API
+  service version from Deployer.
+- `deployer.delete_published_item` deletes a published project or API service from
+  Deployer after its deployments have been removed.
 
 Keep `ignore_warnings=false` on the initial `deployer.create_deployment` or
 `deployer.update_deployment` call. If governance rejects it, inspect the
@@ -96,7 +105,7 @@ packages using the Design [API Services guide](./api-services.md), then return h
 to deploy them.
 
 There are no writes here for infrastructure provisioning, connection remapping,
-authentication, permissions, advanced traffic mappings, deletion, local bundle
+authentication, permissions, advanced traffic mappings, local bundle
 download/upload, or API package publication. Deployer operations work with
 already published packages.
 Report missing coverage; do not bypass it with raw SDK or REST calls. Use Cobuild for supported

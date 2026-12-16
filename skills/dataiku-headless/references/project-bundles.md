@@ -161,8 +161,11 @@ namespaces or environment variables. See
 - `list_project_bundles`
 - `create_project_bundle`
 - `publish_project_bundle`
+- `delete_project_bundle`
 
 ## Safety Rules
+
+- `delete_project_bundle` removes an exported bundle from the Design node (for example, a `FAILED` or obsolete bundle) and does not delete copies already published to Project Deployer.
 
 - Bundle tools package existing assets. Route flow and analytic changes through
   `./cobuild.md`.
