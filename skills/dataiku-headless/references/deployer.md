@@ -76,6 +76,11 @@ cause the remaining lines to be omitted. This is not a general sanitizer for
 arbitrary secrets printed by custom deployment hooks.
 Omitting timestamp reads the latest update, which may belong to another caller.
 Completion of a future alone does not establish a healthy deployed service/project.
+Similarly, a `HEALTHY` status from `deployer.get_deployment` does not guarantee
+that activation completed without errors: always verify the pinned
+`deployer.get_update` record (`status` and `report`), because non-fatal
+activation errors (such as a failed bundled dataset load) can leave deployment
+health reporting `HEALTHY`.
 
 If a request times out, is cancelled, returns no future ID, or fails after submission,
 inspect deployment state and update history before retrying. Do not resubmit an
