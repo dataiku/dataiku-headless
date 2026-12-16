@@ -503,3 +503,32 @@ def test_authorization_extras_only_reach_upstream_login_url(proxy):
     assert params["code_challenge"] and params["code_challenge"] != ["pkce-secret"]
     assert "resource" not in params
     assert proxy._extra_token_params == {}
+
+
+def test_refresh_without_new_id_token_ends_session(proxy, signing_keys, monkeypatch):
+    calls = []
+
+    @asynccontextmanager
+    async def client():
+        async def refresh_token(**kwargs):
+            calls.append(kwargs)
+            return dict(
+                access_token="new-access-token",
+                expires_in=3600,
+                refresh_token=f"rotated-{len(calls)}",
+            )
+
+        yield SimpleNamespace(refresh_token=refresh_token)
+
+    monkeypatch.setattr(proxy, "_upstream_oauth_client", client)
+
+    async def run():
+        session = await store_session(
+            proxy, signed_token(signing_keys, exp=1), refresh=True
+        )
+        for _ in range(3):
+            assert await proxy.load_access_token(session) is None
+        assert len(calls) == 1
+        assert await proxy._upstream_token_store.get(key="upstream") is None
+
+    asyncio.run(run())

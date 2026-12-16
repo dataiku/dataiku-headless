@@ -130,3 +130,28 @@ class IDTokenOIDCProxy(OIDCProxy):
             except (ValueError, TypeError):
                 return None
         return token
+
+    async def _try_transparent_refresh(
+        self, upstream_token_set: UpstreamTokenSet
+    ) -> UpstreamTokenSet:
+        # Providers MAY omit id_token on refresh. FastMCP then keeps the old one,
+        # whose expiry would trigger another upstream refresh on every request.
+        # End the session instead so the client signs in again.
+        previous = upstream_token_set.raw_token_data.get("id_token")
+        refreshed = await super()._try_transparent_refresh(upstream_token_set)
+        current = refreshed.raw_token_data.get("id_token")
+        if current is None or current == previous:
+            try:
+                expiry = decode_jwt_payload(current).get("exp") if current else None
+            except (ValueError, TypeError):
+                expiry = None
+            if (
+                not isinstance(expiry, (int, float))
+                or isinstance(expiry, bool)
+                or (expiry <= time.time() + self._token_expiry_threshold_seconds)
+            ):
+                await self._upstream_token_store.delete(key=refreshed.upstream_token_id)
+                raise ValueError(
+                    "Provider refresh returned no new ID token; sign in again."
+                )
+        return refreshed
