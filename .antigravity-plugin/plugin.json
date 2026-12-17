@@ -19,6 +19,7 @@
   "logo": "docs/assets/antigravity_logo.png",
   "suggestedPrompts": [
     "Set up Dataiku Headless",
-    "How many projects are in this Dataiku instance?"
+    "How many projects are in this Dataiku instance?",
+    "Explain the Flow in a Dataiku project I choose"
   ]
 }
