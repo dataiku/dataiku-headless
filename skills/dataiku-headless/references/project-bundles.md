@@ -52,7 +52,7 @@ this tool does not support, such as `exportAllDatasets`.
 
 | Content | Option | Entry shape |
 | --- | --- | --- |
-| Non-partitioned dataset data | `includedDatasetsData` | `{"name": "<dataset name>"}` |
+| Managed, uploaded, or editable non-partitioned dataset data (not partitioned, Hive, or SQL query datasets) | `includedDatasetsData` | `{"name": "<dataset name>"}` |
 | Saved models for scoring | `includedSavedModels` | `{"id": "<saved-model ID>"}` |
 | Runtime folder files | `includedManagedFolders` | `{"id": "<folder ID>"}` |
 | Evaluation-store data | `includedModelEvaluationStores` | `{"id": "<store ID>"}` |
@@ -80,10 +80,11 @@ on the Automation node and every write target is isolated from the Design node's
 
 | Source | Required action |
 | --- | --- |
-| Uploaded files, files local to the Design node or other inaccessible input | Include the required data in the bundle. If that source cannot be bundled, arrange an accessible copy. |
-| External storage | Verify that the Automation node's connection can read the same source or a validated copy with compatible schemas and the required records/snapshot. |
+| Uploaded files, editable datasets, or managed snapshots inaccessible on Automation | Include the required data in the bundle (`includedDatasetsData`). |
+| Unmanaged / external storage (`managed: false` in `get_dataset_info`) | Verify that the Automation node's connection can read the same source or a validated copy with compatible schemas and the required records/snapshot. Do not rely on `includedDatasetsData` to populate unmanaged datasets: bundle activation cannot clear external datasets by default, emitting warnings and failing to load data on formats such as Parquet/ORC or read-only targets. If an unmanaged input is inaccessible on Automation, resolve availability before bundling (e.g., use shared storage, deploy the upstream project that produces it, or convert static reference data to a managed or uploaded dataset). |
 
-The same filesystem path on two hosts does not establish shared data. Treat any
+The same connection name or relative path on two nodes does not establish shared
+data when the nodes use different hosts, storage roots, or chroots. Treat any
 input that recipes, scenarios or project code modify as a write target.
 
 ### Intermediate Data and Outputs
@@ -141,8 +142,10 @@ namespaces or environment variables. See
    Resolve missing inputs, uncertain or overlapping write targets, and unmet
    dependencies before creating the bundle. Decide which additional content to
    include using [Bundle Contents](#bundle-contents) and the
-   [data policy](#data-availability-and-storage-isolation-policy), and verify that
-   the selected data and trained model versions are available.
+   [data policy](#data-availability-and-storage-isolation-policy), confirm that
+   any dataset added to `includedDatasetsData` is managed, uploaded, or editable
+   (not `managed: false` external storage), and verify that the selected data
+   and trained model versions are available.
 6. Switch back to the Design node profile. Call `create_project_bundle` with the
    project key, a new bundle ID, changed `export_options` and optional
    `release_notes`. Omit `export_options` to reuse
