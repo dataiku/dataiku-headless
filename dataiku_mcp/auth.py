@@ -62,9 +62,14 @@ def get_dss_client(
 
 def get_agent_management_client() -> dataikuapi.AgentManagementClient:
     """Reuse the pinned DSS transport for Agent Management."""
-    if request.get_pinned_instance().instance_type != "agent-management":
+    instance = request.get_pinned_instance()
+    if instance.instance_type != "agent-management":
         raise ValueError("Select an agent-management profile")
-    return get_dss_client().get_agent_management_client()
+    client = get_dss_client().get_agent_management_client()
+    if instance.no_check_certificate:
+        # The SDK builds a new session that copies verify but not adapters.
+        disable_certificate_verification(client._session)
+    return client
 
 
 def get_govern_client() -> dataikuapi.GovernClient:

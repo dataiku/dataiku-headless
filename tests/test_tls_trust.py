@@ -80,7 +80,7 @@ assert ssl.SSLContext is original_context
     )
 
 
-@pytest.mark.parametrize("entry", ["setup", "client", "govern"])
+@pytest.mark.parametrize("entry", ["setup", "client", "govern", "agent_management"])
 @pytest.mark.parametrize(
     "localhost_certificate, mode",
     [
@@ -162,12 +162,15 @@ if mode == "disabled" or (disabled and sys.platform != "darwin"):
 
 instance = DSSInstance(
     name="test", url=url, api_key="test-key", source="config",
-    instance_type="govern" if entry == "govern" else "design",
+    instance_type={"govern": "govern", "agent_management": "agent-management"}.get(entry, "design"),
     no_check_certificate=disabled,
 )
 request.get_pinned_instance = lambda: instance
 request.is_http_request = lambda: False
-get_client = auth.get_govern_client if entry == "govern" else auth.get_dss_client
+get_client = {
+    "govern": auth.get_govern_client,
+    "agent_management": auth.get_agent_management_client,
+}.get(entry, auth.get_dss_client)
 try:
     if entry == "setup":
         setup_server._test_connection({
