@@ -1,7 +1,7 @@
 {
   "name": "dataiku-headless",
   "displayName": "Dataiku Headless",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "Explore data, build pipelines and AI applications with Dataiku Cobuild, and manage production deployments",
   "shortDescription": "Build AI and data apps with Dataiku",
   "setup": {
