@@ -1,0 +1,24 @@
+{
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8000,
+    "path": "/mcp",
+    "public_url": "https://mcp.example"
+  },
+  "auth": {
+    "issuer": "https://idp.example/oauth2/mcp",
+    "scopes": [
+      "openid",
+      "email"
+    ],
+    "client_id": "dataiku-mcp",
+    "client_secret": "replace-with-secret",
+    "extra_authorize_params": {}
+  },
+  "dss_instances": {
+    "prod": {
+      "instance_type": "automation",
+      "url": "https://dataiku.example"
+    }
+  }
+}

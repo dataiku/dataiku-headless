@@ -208,7 +208,8 @@ def test_agent_management_status_reads_instance_info_only(monkeypatch):
     )
     monkeypatch.setattr(instances, "get_dss_client", lambda: client)
     monkeypatch.setattr(
-        "dataiku_mcp.auth.dataikuapi.AgentManagementClient", unexpected_product_access
+        "dataiku_mcp.utils.dataiku_clients.dataikuapi.AgentManagementClient",
+        unexpected_product_access,
     )
     data = json.loads(asyncio.run(instances.get_current_instance(None)))
     assert data["connection_status"] == "connected"
@@ -241,9 +242,7 @@ def test_local_controls_dispatch_without_a_selection(monkeypatch, tool_name):
     asyncio.run(dispatch())
 
 
-@pytest.mark.parametrize(
-    "outcome", ["denial", "exchange-error", "handler-error", "cancelled"]
-)
+@pytest.mark.parametrize("outcome", ["denial", "handler-error", "cancelled"])
 def test_http_request_context_is_restored_on_all_failure_paths(monkeypatch, outcome):
     instances = {"design": _instance("design"), "govern": _instance("govern")}
     selected = "govern" if outcome == "denial" else "design"
@@ -260,16 +259,9 @@ def test_http_request_context_is_restored_on_all_failure_paths(monkeypatch, outc
         ),
     )
 
-    async def exchange(_):
-        if outcome == "exchange-error":
-            raise RuntimeError("exchange failed")
-        return "delegated-token"
-
-    monkeypatch.setattr(server, "exchange_http_token", exchange)
-
     async def dispatch():
         async def handler(_):
-            assert request.get_http_dss_token() == "delegated-token"
+            assert request.get_http_dss_token() == "mcp-token"
             if outcome == "cancelled":
                 raise asyncio.CancelledError()
             raise RuntimeError("handler failed")
@@ -288,7 +280,7 @@ def test_http_request_context_is_restored_on_all_failure_paths(monkeypatch, outc
             await server.RequestContextMiddleware().on_call_tool(context, handler)
         assert request._pinned_instance.get() is None
         assert not request.is_http_request()
-        with pytest.raises(ValueError, match="No delegated DSS token"):
+        with pytest.raises(ValueError, match="No provider ID token"):
             request.get_http_dss_token()
 
     asyncio.run(dispatch())
@@ -308,15 +300,15 @@ def test_concurrent_http_users_keep_separate_policies_and_sdk_targets(monkeypatc
             token="mcp-token", claims={"iss": "issuer", "sub": identity.get()}
         ),
     )
-    exchanges, sdk_calls = [], []
+    bindings, sdk_calls = [], []
 
-    async def exchange(_):
-        exchanges.append(request.get_request_owner()[-1])
+    def bind(token):
+        bindings.append(request.get_request_owner()[-1])
         selections["issuer"]["alice"] = "govern"
-        await asyncio.sleep(0)
-        return "delegated-token"
+        return original_bind(token)
 
-    monkeypatch.setattr(server, "exchange_http_token", exchange)
+    original_bind = request.bind_http_dss_token
+    monkeypatch.setattr(request, "bind_http_dss_token", bind)
 
     def keys():
         sdk_calls.append(
@@ -360,7 +352,7 @@ def test_concurrent_http_users_keep_separate_policies_and_sdk_targets(monkeypatc
         await asyncio.gather(call("alice"), call("bob"))
 
     asyncio.run(dispatch())
-    assert exchanges == ["alice"]
+    assert bindings == ["alice"]
     assert sdk_calls == [("alice", "design")]
 
 
@@ -392,15 +384,15 @@ def test_mcp_dispatch_keeps_concurrent_http_identities_separate(monkeypatch):
             token="mcp-token", claims={"iss": "issuer", "sub": identity.get()}
         ),
     )
-    exchanges, sdk_calls = [], []
+    bindings, sdk_calls = [], []
 
-    async def exchange(_):
-        exchanges.append(request.get_request_owner()[-1])
+    def bind(token):
+        bindings.append(request.get_request_owner()[-1])
         selections["issuer"]["alice"] = "govern"
-        await asyncio.sleep(0)
-        return "delegated-token"
+        return original_bind(token)
 
-    monkeypatch.setattr(server, "exchange_http_token", exchange)
+    original_bind = request.bind_http_dss_token
+    monkeypatch.setattr(request, "bind_http_dss_token", bind)
 
     def keys():
         sdk_calls.append(
@@ -409,7 +401,7 @@ def test_mcp_dispatch_keeps_concurrent_http_identities_separate(monkeypatch):
                 request.get_pinned_instance().instance_type,
             )
         )
-        assert request.get_http_dss_token() == "delegated-token"
+        assert request.get_http_dss_token() == "mcp-token"
         return ["PROJECT"]
 
     monkeypatch.setattr(
@@ -438,5 +430,5 @@ def test_mcp_dispatch_keeps_concurrent_http_identities_separate(monkeypatch):
         await asyncio.gather(call("alice"), call("bob"))
 
     asyncio.run(dispatch())
-    assert exchanges == ["alice"]
+    assert bindings == ["alice"]
     assert sdk_calls == [("alice", "design")]

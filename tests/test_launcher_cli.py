@@ -45,8 +45,8 @@ def _install_fake_launcher_modules(monkeypatch) -> list[tuple]:
     dataiku_mcp_module.run_stdio_server = lambda path: events.append(
         ("run", "stdio", path)
     )
-    dataiku_mcp_module.run_http_server = lambda path: events.append(
-        ("run", "http", path)
+    dataiku_mcp_module.run_http_server = lambda path, *, state_path=None: events.append(
+        ("run", "http", path, state_path)
     )
     monkeypatch.setitem(sys.modules, "dotenv", dotenv_module)
     monkeypatch.setitem(sys.modules, "truststore", truststore_module)
@@ -67,7 +67,7 @@ def test_launcher_loads_dotenv_before_importing_and_running_server(monkeypatch):
     assert events == [
         ("load_dotenv", SCRIPT.parent.parent / ".env", False),
         ("system_trust",),
-        ("run", "http", Path("/tmp/http.json")),
+        ("run", "http", Path("/tmp/http.json"), None),
     ]
 
 
@@ -121,6 +121,7 @@ def test_launcher_help_does_not_import_the_server():
     assert result.returncode == 0
     assert "--transport" in result.stdout
     assert "--settings-path" in result.stdout
+    assert "--state-path" in result.stdout
 
 
 def test_setup_skill_warmup_commands_select_stdio_transport():
@@ -140,3 +141,41 @@ def test_setup_skill_checks_mcp_before_uv():
     assert setup_skill.index("First run `list_instances`.") < setup_skill.index(
         "`uv --version`"
     )
+
+
+def test_launcher_passes_http_state_override(monkeypatch):
+    events = _install_fake_launcher_modules(monkeypatch)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(SCRIPT),
+            "--transport",
+            "http",
+            "--settings-path",
+            "/tmp/operator.json",
+            "--state-path",
+            "/tmp/selection.json",
+        ],
+    )
+    runpy.run_path(str(SCRIPT), run_name="__main__")
+    assert events[-1] == (
+        "run",
+        "http",
+        Path("/tmp/operator.json"),
+        Path("/tmp/selection.json"),
+    )
+
+
+def test_launcher_rejects_state_override_for_stdio(monkeypatch, capsys):
+    events = _install_fake_launcher_modules(monkeypatch)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [str(SCRIPT), "--transport", "stdio", "--state-path", "/tmp/selection.json"],
+    )
+    with pytest.raises(SystemExit) as error:
+        runpy.run_path(str(SCRIPT), run_name="__main__")
+    assert error.value.code == 2
+    assert "--state-path requires --transport http" in capsys.readouterr().err
+    assert events == []

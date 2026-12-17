@@ -30,7 +30,7 @@ from ..instance_policy import (
 )
 from ..config import request
 from ..server import mcp
-from ..auth import get_dss_client
+from ..utils.dataiku_clients import get_dss_client
 from ..executors import run_blocking
 from .utils.metrics import compute_report_errors as _compute_report_errors
 from .utils.metrics import parse_metric_ids as _parse_metric_ids

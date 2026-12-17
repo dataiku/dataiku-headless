@@ -49,7 +49,7 @@ from pydantic import (
     model_validator,
 )
 
-from ...auth import get_govern_client
+from ...utils.dataiku_clients import get_govern_client
 from ...executors import run_blocking
 from ..models import OperationArguments
 from dataiku_mcp.utils.licensing import summarize_licensing_status

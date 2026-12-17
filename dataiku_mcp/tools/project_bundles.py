@@ -20,7 +20,7 @@ from dataikuapi.utils import DataikuException
 from pydantic import Field
 from requests import RequestException
 
-from ..auth import get_dss_client
+from ..utils.dataiku_clients import get_dss_client
 from ..config import request
 from ..executors import run_blocking
 from ..instance_policy import PROJECT_EDIT_POLICY

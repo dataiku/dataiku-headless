@@ -23,6 +23,7 @@ from pydantic import (
     Field,
     StringConstraints,
     model_validator,
+    field_validator,
 )
 
 
@@ -40,8 +41,6 @@ class DSSInstance:
     api_ticket: str | None = field(default=None, repr=False)
     encrypted_rpc_cert_path: str | None = field(default=None, repr=False)
     description: str = ""
-    delegated_audience: str = ""
-    delegated_scope: str = ""
 
 
 NonEmptyString = Annotated[str, StringConstraints(min_length=1)]
@@ -117,65 +116,48 @@ class HTTPServerConfig(_StrictConfigModel):
     host: NonEmptyString
     port: int
     path: NonEmptyString
-    public_url: str = ""
+    public_url: NonEmptyString
 
 
-class GenericOIDCInteractiveLoginConfig(_StrictConfigModel):
-    client_id: NonEmptyString
-    client_secret: NonEmptyString = Field(repr=False)
+# These fields belong to the OAuth/OIDC transaction, not provider customization.
+_RESERVED_AUTHORIZE_PARAMS = frozenset(
+    {
+        "client_id",
+        "client_secret",
+        "redirect_uri",
+        "response_type",
+        "response_mode",
+        "scope",
+        "state",
+        "nonce",
+        "code_challenge",
+        "code_challenge_method",
+        "code_verifier",
+        "resource",
+        "request",
+        "request_uri",
+    }
+)
 
 
-class GenericOIDCDelegationConfig(_StrictConfigModel):
-    token_endpoint: NonEmptyString
-    client_id: NonEmptyString
-    client_secret: NonEmptyString = Field(repr=False)
-
-
-class GenericOIDCAuthConfig(_StrictConfigModel):
-    provider: Literal["generic_oidc"]
+class HTTPAuthConfig(_StrictConfigModel):
     issuer: NonEmptyString
-    jwks_uri: NonEmptyString
-    required_audience: NonEmptyString
-    required_scope: NonEmptyString
-    interactive_login: GenericOIDCInteractiveLoginConfig | None = None
-    delegation: GenericOIDCDelegationConfig
-
-
-class EntraAuthConfig(_StrictConfigModel):
-    provider: Literal["entra"]
-    tenant_id: NonEmptyString
     client_id: NonEmptyString
     client_secret: NonEmptyString = Field(repr=False)
-    required_scope: NonEmptyString
-    interactive_login: bool = False
+    scopes: list[NonEmptyString] = Field(default_factory=lambda: ["openid", "email"])
+    extra_authorize_params: dict[NonEmptyString, str] = Field(default_factory=dict)
 
-    @property
-    def issuer(self) -> str:
-        return f"https://login.microsoftonline.com/{self.tenant_id}/v2.0"
-
-    @property
-    def jwks_uri(self) -> str:
-        return f"https://login.microsoftonline.com/{self.tenant_id}/discovery/v2.0/keys"
-
-    @property
-    def required_audience(self) -> str:
-        return self.client_id
-
-    @property
-    def token_endpoint(self) -> str:
-        return f"https://login.microsoftonline.com/{self.tenant_id}/oauth2/v2.0/token"
-
-
-HTTPAuthConfig = Annotated[
-    EntraAuthConfig | GenericOIDCAuthConfig,
-    Field(discriminator="provider"),
-]
+    @field_validator("extra_authorize_params")
+    @classmethod
+    def validate_extra_authorize_params(cls, params: dict[str, str]) -> dict[str, str]:
+        if _RESERVED_AUTHORIZE_PARAMS.intersection(params):
+            raise ValueError(
+                "extra_authorize_params cannot override OAuth/OIDC transaction parameters"
+            )
+        return params
 
 
 class HTTPDSSInstanceConfig(_DSSInstanceConfig):
-    delegated_scope: NonEmptyString
-    delegated_audience: NonEmptyString | None = None
-
     def to_instance(self, name: str) -> DSSInstance:
         return DSSInstance(
             name=name,
@@ -183,8 +165,6 @@ class HTTPDSSInstanceConfig(_DSSInstanceConfig):
             no_check_certificate=self.no_check_certificate,
             source="http",
             description=self.description,
-            delegated_audience=self.delegated_audience or "",
-            delegated_scope=self.delegated_scope,
             instance_type=self.instance_type,
         )
 
@@ -193,43 +173,18 @@ class HTTPConfig(_StrictConfigModel):
     server: HTTPServerConfig
     auth: HTTPAuthConfig
     dss_instances: dict[NonEmptyString, HTTPDSSInstanceConfig] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_provider_configuration(self) -> "HTTPConfig":
+        if "openid" not in self.auth.scopes:
+            raise ValueError("auth.scopes must include openid for interactive login")
+        return self
+
+
+class HTTPSelectionState(_StrictConfigModel):
+    """Mutable per-user instance preferences, separate from operator settings."""
+
     user_selections: dict[
         NonEmptyString,
         dict[NonEmptyString, NonEmptyString],
     ] = Field(default_factory=dict)
-
-    @model_validator(mode="after")
-    def validate_provider_configuration(self) -> "HTTPConfig":
-        interactive_login_enabled = (
-            self.auth.interactive_login
-            if self.auth.provider == "entra"
-            else self.auth.interactive_login is not None
-        )
-        if interactive_login_enabled and not self.server.public_url:
-            raise ValueError(
-                "server.public_url is required when auth.interactive_login is enabled"
-            )
-
-        if self.auth.provider == "entra":
-            invalid_instances = [
-                name
-                for name, instance in self.dss_instances.items()
-                if "delegated_audience" in instance.model_fields_set
-            ]
-            if invalid_instances:
-                raise ValueError(
-                    "delegated_audience must be omitted for Entra DSS instances: "
-                    f"{sorted(invalid_instances)}"
-                )
-        else:
-            missing_instances = [
-                name
-                for name, instance in self.dss_instances.items()
-                if instance.delegated_audience is None
-            ]
-            if missing_instances:
-                raise ValueError(
-                    "delegated_audience is required for generic OIDC DSS instances: "
-                    f"{sorted(missing_instances)}"
-                )
-        return self

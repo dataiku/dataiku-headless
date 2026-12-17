@@ -19,7 +19,11 @@ Use this workflow for the customer-managed Dataiku Headless Streamable HTTP serv
    - Claude Code desktop local session or IDE extension: direct the user to `/mcp`, then have them select `plugin:headless-http:dku` and authenticate.
 4. Have the user complete the browser-based sign-in. Reload or restart the client if its tools do not reconnect, then retry `list_instances`.
 5. HTTP catalogs are administrator-managed. If no instance is active, ask the user which listed instance to use and call `switch_instance`. Never call `configure_instance` or `delete_instance`.
-6. Call `get_current_instance` to verify delegated Dataiku access and capture the Dataiku version when available.
+6. Call `get_current_instance` to verify Dataiku access and capture the Dataiku version when available.
 7. Call `list_projects` as a lightweight read-only permission check.
 
-Report the active instance name and URL, Dataiku version when available, and whether the read check succeeded. For an OAuth, token-exchange, or Dataiku identity-mapping failure, report the stage and direct the user to the Dataiku Headless administrator without requesting credentials.
+Report the active instance name and URL, Dataiku version when available, and whether the read check succeeded. For an OAuth, ID-token validation, or Dataiku identity-mapping failure, report the stage and direct the user to the Dataiku Headless administrator without requesting credentials.
+
+The service uses provider ID tokens for Dataiku authentication. If login succeeds
+but Dataiku rejects access, ask the service administrator to verify JWT trust and
+user-claim mapping. Do not request tokens or client secrets in chat.

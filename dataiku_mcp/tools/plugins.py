@@ -30,7 +30,7 @@ from fastmcp import Context
 from pydantic import Field
 from requests.exceptions import RequestException
 
-from ..auth import get_dss_client
+from ..utils.dataiku_clients import get_dss_client
 from ..config import request
 from ..executors import run_blocking
 from ..instance_policy import ADMIN_POLICY

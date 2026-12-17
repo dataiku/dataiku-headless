@@ -20,71 +20,36 @@ from typing import Any
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import NotFoundError
-from fastmcp.server.auth import MultiAuth
-from fastmcp.server.auth.oidc_proxy import OIDCProxy
-from fastmcp.server.auth.providers.azure import AzureProvider
-from fastmcp.server.auth.providers.jwt import JWTVerifier
 from fastmcp.server.dependencies import get_access_token
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from mcp.types import CallToolRequestParams
 
-from .auth import exchange_http_token
+from .http_auth import IDTokenOIDCProxy
 from .config import http, request, stdio
 from .instance_policy import (
     INSTANCE_MANAGEMENT_POLICY,
-    SUPPORTED_DSS_INSTANCE_TYPES,
     require_instance_type,
 )
 
 logger = logging.getLogger("dataiku-mcp")
 
 
-# Tools with this tag only manage MCP-local state and never create a DSS client.
-DSS_INDEPENDENT_TOOL_TAG = "dss-independent"
-
-
-def _http_auth() -> JWTVerifier | MultiAuth:
+def _http_auth() -> IDTokenOIDCProxy:
     auth_settings = http.get_auth_settings()
-    direct_token_verifier = JWTVerifier(
-        jwks_uri=auth_settings.jwks_uri,
-        issuer=auth_settings.issuer,
-        audience=auth_settings.required_audience,
-        required_scopes=[auth_settings.required_scope],
-    )
-    if auth_settings.provider == "entra":
-        interactive_enabled = auth_settings.interactive_login
-    else:
-        interactive_enabled = auth_settings.interactive_login is not None
-    if not interactive_enabled:
-        return direct_token_verifier
-
     server_settings = http.get_server_settings()
-    if auth_settings.provider == "entra":
-        interactive_provider = AzureProvider(
-            client_id=auth_settings.client_id,
-            client_secret=auth_settings.client_secret,
-            tenant_id=auth_settings.tenant_id,
-            required_scopes=[auth_settings.required_scope],
-            base_url=server_settings.public_url,
-            token_issuer=auth_settings.issuer,
-        )
-    else:
-        interactive_settings = auth_settings.interactive_login
-        interactive_provider = OIDCProxy(
-            config_url=(
-                f"{auth_settings.issuer.rstrip('/')}/.well-known/openid-configuration"
-            ),
-            client_id=interactive_settings.client_id,
-            client_secret=interactive_settings.client_secret,
-            token_verifier=direct_token_verifier,
-            base_url=server_settings.public_url,
-            forward_resource=False,
-        )
-    return MultiAuth(server=interactive_provider, verifiers=direct_token_verifier)
+    interactive_provider = IDTokenOIDCProxy(
+        issuer=auth_settings.issuer,
+        client_id=auth_settings.client_id,
+        client_secret=auth_settings.client_secret,
+        base_url=server_settings.public_url,
+        extra_authorize_params=auth_settings.extra_authorize_params,
+    )
+    interactive_provider.update_default_scopes(auth_settings.scopes)
+    return interactive_provider
 
 
 class RequestContextMiddleware(Middleware):
-    """Bind request identity, active instance, and delegated DSS credentials."""
+    """Bind request identity, active instance, and provider ID tokens."""
 
     async def on_call_tool(
         self,
@@ -120,20 +85,8 @@ class RequestContextMiddleware(Middleware):
             require_instance_type(
                 tool_name, instance.instance_type if instance else None, tool.meta
             )
-            requires_dss_token = (
-                instance is not None and DSS_INDEPENDENT_TOOL_TAG not in tool.tags
-            )
-            if tool_name == "get_current_instance" and instance is not None:
-                requires_dss_token = (
-                    instance.instance_type in SUPPORTED_DSS_INSTANCE_TYPES
-                )
-            if access_token is not None and requires_dss_token:
-                if instance.instance_type == "govern":
-                    raise ValueError(
-                        "Govern operations require stdio; HTTP authentication is unsupported."
-                    )
-                dss_token = await exchange_http_token(access_token.token)
-                dss_token_reset_token = request.bind_http_dss_token(dss_token)
+            if access_token is not None:
+                dss_token_reset_token = request.bind_http_dss_token(access_token.token)
             return await call_next(context)
         finally:
             if dss_token_reset_token is not None:
@@ -156,11 +109,14 @@ def run_stdio_server(settings_path: Path | None = None):
     mcp.run(transport="stdio")
 
 
-def run_http_server(settings_path: Path | None = None):
+def run_http_server(
+    settings_path: Path | None = None, *, state_path: Path | None = None
+):
     """Run the MCP server with authenticated Streamable HTTP transport."""
     logging.basicConfig(level=logging.INFO)
     logger.info("Starting Dataiku MCP server (streamable HTTP)")
     http.set_settings_path(settings_path)
+    http.set_state_path(state_path)
     http.initialize_config()
     server_settings = http.get_server_settings()
     mcp.auth = _http_auth()

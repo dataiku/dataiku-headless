@@ -28,7 +28,7 @@ from ..utils.connections import (
     ConnectionCategoryFilter,
     ConnectionTypeFilter,
 )
-from ..auth import get_dss_client
+from ..utils.dataiku_clients import get_dss_client
 from dataiku_mcp.utils.validation import (
     require_non_empty_string as _require_non_empty_string,
 )

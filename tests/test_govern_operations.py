@@ -26,7 +26,8 @@ from dataikuapi.utils import DataikuException
 from fastmcp import Client
 from requests.exceptions import InvalidHeader, JSONDecodeError
 
-from dataiku_mcp import mcp, auth
+from dataiku_mcp import mcp
+from dataiku_mcp.utils import dataiku_clients
 from dataiku_mcp.config import request, stdio
 from dataiku_mcp.operations.catalog import OPERATIONS
 from dataiku_mcp.operations.handlers import govern
@@ -131,9 +132,12 @@ EXPECTED_GOVERN_IDS = {
     "id",
     ["govern.get_instance_info", "govern.search_artifacts", "govern.delete_artifact"],
 )
-def test_govern_http_denies_before_exchange(monkeypatch, id):
+def test_govern_http_denies_before_sdk_execution(monkeypatch, id):
     events = _http_setup(monkeypatch, "govern")
     op = OPERATIONS[id]
+    monkeypatch.setattr(
+        govern, "get_govern_client", lambda: pytest.fail("No Govern HTTP client")
+    )
 
     async def run():
         async with Client(mcp) as client:
@@ -143,23 +147,23 @@ def test_govern_http_denies_before_exchange(monkeypatch, id):
                 raise_on_error=False,
             )
             assert result.is_error
-            assert "stdio" in result.content[0].text
+            assert "unavailable over transport 'http'" in result.content[0].text
         assert not request.is_http_request()
 
     asyncio.run(run())
-    assert not events
+    assert events == ["bind"]
 
 
-def test_govern_http_current_instance_reports_unsupported_without_exchange(monkeypatch):
+def test_govern_http_current_instance_reports_unsupported_without_sdk_call(monkeypatch):
     events = _http_setup(monkeypatch, "govern")
     monkeypatch.setattr(
-        auth.dataikuapi,
+        dataiku_clients.dataikuapi,
         "GovernClient",
         lambda *a, **k: pytest.fail("No Govern HTTP client"),
     )
     result = asyncio.run(_call("get_current_instance"))
     assert result["connection_status"] == "unsupported_authentication"
-    assert not events
+    assert events == ["bind"]
 
 
 def test_all_govern_operations_are_stdio_only():

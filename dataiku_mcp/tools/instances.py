@@ -22,12 +22,12 @@ from typing import Annotated
 from fastmcp import Context
 from pydantic import Field
 
-from ..auth import get_dss_client, get_govern_client
+from ..utils.dataiku_clients import get_dss_client, get_govern_client
 from ..operations.handlers.govern import govern_error_text, verified_govern_info
 from ..config import request, stdio
 from ..executors import run_blocking
 from ..instance_policy import INSTANCE_MANAGEMENT_POLICY
-from ..server import DSS_INDEPENDENT_TOOL_TAG, mcp
+from ..server import mcp
 from ..setup_server import SESSION_LIFETIME_SECONDS, SetupSession, start_setup_server
 from .utils.errors import safe_error_text
 from dataiku_mcp.utils.serialization import columnar, compact_json, omit_empty
@@ -45,7 +45,6 @@ InstanceName = Annotated[
         "destructiveHint": False,
         "openWorldHint": False,
     },
-    tags={DSS_INDEPENDENT_TOOL_TAG},
 )
 async def list_instances(ctx: Context) -> str:
     """See which Dataiku instances are configured and which one is active."""
@@ -81,7 +80,6 @@ async def list_instances(ctx: Context) -> str:
         "idempotentHint": True,
         "openWorldHint": False,
     },
-    tags={DSS_INDEPENDENT_TOOL_TAG},
 )
 async def switch_instance(name: InstanceName, ctx: Context) -> str:
     """Retarget every later tool call at a different configured instance."""
@@ -99,7 +97,6 @@ async def switch_instance(name: InstanceName, ctx: Context) -> str:
         "idempotentHint": False,
         "openWorldHint": False,
     },
-    tags={DSS_INDEPENDENT_TOOL_TAG},
 )
 async def delete_instance(name: InstanceName, ctx: Context) -> str:
     """Forget a stored instance's local config; one set via DKU_DSS_URL cannot be deleted."""
@@ -187,7 +184,6 @@ async def _start_connection_manager(*, open_browser: bool = True) -> SetupSessio
         "idempotentHint": False,
         "openWorldHint": False,
     },
-    tags={DSS_INDEPENDENT_TOOL_TAG},
 )
 async def configure_instance(ctx: Context) -> str:
     """Open the local browser to add, edit, delete, or select saved Dataiku instances."""

@@ -21,7 +21,7 @@ from pydantic import Field
 
 from ..instance_policy import PROJECT_READ_POLICY
 from ..server import mcp
-from ..auth import get_dss_client
+from ..utils.dataiku_clients import get_dss_client
 from ..executors import run_blocking
 from .utils.parsing import coerce_json_array as _coerce_json_array
 from dataiku_mcp.utils.serialization import compact_json, is_empty, omit_empty

@@ -18,7 +18,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from dataiku_mcp import auth, setup_server
+from dataiku_mcp import setup_server
+from dataiku_mcp.utils import dataiku_clients
 from dataiku_mcp.config import request
 from tests.test_instance_policy import _instance
 
@@ -46,8 +47,8 @@ def test_govern_client_preserves_pinned_auth_and_certificate(
         captured.update(url=url, **kwargs)
         return fake
 
-    monkeypatch.setattr(auth.dataikuapi, "GovernClient", create)
-    assert auth.get_govern_client() is fake
+    monkeypatch.setattr(dataiku_clients.dataikuapi, "GovernClient", create)
+    assert dataiku_clients.get_govern_client() is fake
     assert fake._session.verify == verification
     assert captured["api_key" if field == "api_key" else "internal_ticket"] == SECRET
     assert captured["extra_headers"]["X-DKU-Client-Application"] == "dataiku-headless"
@@ -57,13 +58,13 @@ def test_govern_client_rejects_http(monkeypatch):
     monkeypatch.setattr(request, "get_pinned_instance", lambda: _instance("govern"))
     monkeypatch.setattr(request, "is_http_request", lambda: True)
     with pytest.raises(ValueError, match="stdio"):
-        auth.get_govern_client()
+        dataiku_clients.get_govern_client()
 
 
 def test_govern_client_rejects_wrong_profile(monkeypatch):
     monkeypatch.setattr(request, "get_pinned_instance", lambda: _instance("design"))
     with pytest.raises(ValueError, match="govern"):
-        auth.get_govern_client()
+        dataiku_clients.get_govern_client()
 
 
 def test_govern_setup_tests_the_govern_client(monkeypatch):

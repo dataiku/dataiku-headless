@@ -16,7 +16,8 @@
 
 from typing import Annotated
 from pydantic import Field
-from ..auth import get_dss_client, require_admin
+from .dataiku_clients import get_dss_client
+from .permissions import require_admin
 from ..executors import run_blocking
 from .serialization import columnar
 from .identity_sources import IdentitySourceType

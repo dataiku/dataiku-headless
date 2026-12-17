@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Request-scoped identity, delegated tokens, and instance selection."""
+"""Request-scoped identity, provider ID tokens, and instance selection."""
 
 from contextvars import ContextVar, Token
 
@@ -55,7 +55,7 @@ def reset_http_identity(token: Token) -> None:
 
 
 def bind_http_dss_token(token: str) -> Token:
-    """Bind the Dataiku delegated access token for one HTTP tool request."""
+    """Bind the verified provider ID token for one HTTP tool request."""
     return _http_dss_token.set(token)
 
 
@@ -66,7 +66,7 @@ def reset_http_dss_token(token: Token) -> None:
 def get_http_dss_token() -> str:
     token = _http_dss_token.get()
     if not token:
-        raise ValueError("No delegated DSS token is available for this HTTP request.")
+        raise ValueError("No provider ID token is available for this HTTP request.")
     return token
 
 

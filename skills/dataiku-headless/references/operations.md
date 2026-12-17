@@ -36,7 +36,7 @@ report the coverage gap.
 5. Inspect the returned result and re-read after mutation. Retain operation/future
    IDs and revisions for recovery. Never resubmit an uncertain write automatically.
 
-Middleware checks the tool’s allowed instance types before exchanging credentials.
+Middleware checks the tool’s allowed instance types before binding request credentials.
 Execution handlers check operation IDs, node type, effects, argument shape, selected
 instance and transport before calling the SDK. A read tool cannot
 execute a mutation. Backend permissions remain authoritative. server_support is

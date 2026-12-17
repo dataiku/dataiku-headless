@@ -28,10 +28,10 @@ from fastmcp import Context
 from pydantic import Field
 
 from ..instance_policy import PROJECT_EDIT_POLICY
-from ..auth import get_dss_client
+from ..utils.dataiku_clients import get_dss_client
 from ..config import request
 from ..executors import run_blocking, run_cobuild_blocking
-from ..server import DSS_INDEPENDENT_TOOL_TAG, mcp
+from ..server import mcp
 from .utils.cobuild_links import extract_object_links
 from dataiku_mcp.utils.serialization import columnar, compact_json, omit_empty
 from dataiku_mcp.utils.validation import (
@@ -530,7 +530,6 @@ async def answer_cobuild_question(
 @mcp.tool(
     meta=PROJECT_EDIT_POLICY,
     title="Get Cobuild Turn Status",
-    tags={DSS_INDEPENDENT_TOOL_TAG},
     annotations={
         "readOnlyHint": True,
         "destructiveHint": False,
@@ -555,7 +554,6 @@ async def get_cobuild_turn_status(
 @mcp.tool(
     meta=PROJECT_EDIT_POLICY,
     title="List Cobuild Conversations",
-    tags={DSS_INDEPENDENT_TOOL_TAG},
     annotations={
         "readOnlyHint": True,
         "destructiveHint": False,
