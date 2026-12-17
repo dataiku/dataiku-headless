@@ -78,6 +78,7 @@ version_files = [
     ".codex-plugin/plugin.json",
     ".cortex-plugin/plugin.json",
     ".cursor-plugin/plugin.json",
+    ".devin-plugin/plugin.json",
 ]
 
 [dependency-groups]
