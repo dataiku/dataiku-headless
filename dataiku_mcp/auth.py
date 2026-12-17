@@ -23,6 +23,7 @@ from dataikuapi.utils import DataikuException
 
 from .config import http, request
 from .executors import run_blocking
+from .utils.tls import disable_certificate_verification
 
 logger = logging.getLogger("dataiku-mcp")
 
@@ -52,11 +53,10 @@ def get_dss_client(
             api_key=current_instance.api_key,
             extra_headers=extra_headers,
         )
-    client._session.verify = (
-        False
-        if current_instance.no_check_certificate
-        else current_instance.encrypted_rpc_cert_path or True
-    )
+    if current_instance.no_check_certificate:
+        disable_certificate_verification(client._session)
+    else:
+        client._session.verify = current_instance.encrypted_rpc_cert_path or True
     return client
 
 
@@ -84,11 +84,10 @@ def get_govern_client() -> dataikuapi.GovernClient:
         internal_ticket=instance.api_ticket,
         extra_headers={"X-DKU-Client-Application": "dataiku-headless"},
     )
-    client._session.verify = (
-        False
-        if instance.no_check_certificate
-        else instance.encrypted_rpc_cert_path or True
-    )
+    if instance.no_check_certificate:
+        disable_certificate_verification(client._session)
+    else:
+        client._session.verify = instance.encrypted_rpc_cert_path or True
     return client
 
 

@@ -49,7 +49,7 @@ def test_client_uses_selected_authentication(
 
     monkeypatch.setattr(request, "get_http_dss_token", delegated_token)
     captured = {}
-    client = SimpleNamespace(_session=SimpleNamespace(verify=True))
+    client = SimpleNamespace(_session=requests.Session())
 
     def create_client(url, **kwargs):
         captured.update(url=url, **kwargs)
