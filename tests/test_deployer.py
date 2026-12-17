@@ -129,6 +129,8 @@ class Backend:
     def _request(self, method, path, kwargs):
         assert threading.get_ident() != self.owner_thread, "SDK called on event loop"
         self.calls.append((method, path, copy.deepcopy(kwargs)))
+        if method == "DELETE":
+            return None
         if method == "PUT":
             self.settings = copy.deepcopy(kwargs["body"])
             return None
@@ -745,9 +747,12 @@ def test_deployer_is_exposed_only_as_operations():
     tools = asyncio.run(mcp.list_tools())
     assert not any("deployer" in tool.name for tool in tools)
     operations = [op for op in OPERATIONS.values() if op.domain == "deployer"]
-    assert len(operations) == 14
+    assert len(operations) == 17
     assert all(op.allowed_instance_types == ("deployer",) for op in operations)
     assert OPERATIONS["deployer.start_update"].destructive
+    assert OPERATIONS["deployer.delete_deployment"].destructive
+    assert OPERATIONS["deployer.delete_published_version"].destructive
+    assert OPERATIONS["deployer.delete_published_item"].destructive
     assert not OPERATIONS["deployer.list_stages"].destructive
 
 
@@ -802,6 +807,10 @@ def test_dispatch_normalizes_identifiers_before_sdk_calls(backend, monkeypatch):
         ("deployer.create_deployment", "endpoint_id"),
         ("deployer.update_deployment", "deployment_id"),
         ("deployer.start_update", "deployment_id"),
+        ("deployer.delete_deployment", "deployment_id"),
+        ("deployer.delete_published_version", "source_id"),
+        ("deployer.delete_published_version", "version"),
+        ("deployer.delete_published_item", "source_id"),
         ("deployer.get_future_status", "future_id"),
         ("deployer.run_test_queries", "deployment_id"),
         ("deployer.run_test_queries", "endpoint_id"),
@@ -1270,3 +1279,109 @@ def test_future_polling_tls_errors_propagate_unchanged(monkeypatch):
     with pytest.raises(SSLError) as caught:
         asyncio.run(deployer.get_deployer_future_status("future"))
     assert caught.value is error
+
+
+def test_delete_project_deployment_calls_sdk_and_rejects_api_flags(monkeypatch):
+    backend = Backend("project")
+    monkeypatch.setattr(
+        deployer,
+        "get_dss_client",
+        lambda: SimpleNamespace(
+            get_projectdeployer=lambda: DSSProjectDeployer(backend)
+        ),
+    )
+    with pytest.raises(ValueError, match="API deployments"):
+        call(
+            deployer.delete_deployer_deployment,
+            backend,
+            deployment_id="deployment",
+            disable_first=True,
+        )
+    with pytest.raises(ValueError, match="API deployments"):
+        call(
+            deployer.delete_deployer_deployment,
+            backend,
+            deployment_id="deployment",
+            ignore_pre_delete_errors=True,
+        )
+    assert not backend.calls
+
+    result = call(
+        deployer.delete_deployer_deployment, backend, deployment_id="deployment"
+    )
+    assert result == {
+        "deployment_id": "deployment",
+        "status": "deleted",
+        "automation_project_deleted": False,
+    }
+    assert [(method, path) for method, path, _ in backend.calls] == [
+        ("DELETE", "/project-deployer/deployments/deployment")
+    ]
+
+
+def test_delete_api_deployment_forwards_disable_and_ignore_flags(monkeypatch):
+    backend = Backend("api")
+    monkeypatch.setattr(
+        deployer,
+        "get_dss_client",
+        lambda: SimpleNamespace(get_apideployer=lambda: DSSAPIDeployer(backend)),
+    )
+    with pytest.raises(Exception, match="must be disabled first"):
+        call(deployer.delete_deployer_deployment, backend, deployment_id="deployment")
+    assert all(method != "DELETE" for method, _, _ in backend.calls)
+
+    backend.calls.clear()
+    result = call(
+        deployer.delete_deployer_deployment,
+        backend,
+        deployment_id="deployment",
+        disable_first=True,
+        ignore_pre_delete_errors=True,
+    )
+    assert result == {
+        "deployment_id": "deployment",
+        "status": "deleted",
+        "disable_first": True,
+        "ignore_pre_delete_errors": True,
+    }
+    delete_calls = [
+        (path, kwargs) for method, path, kwargs in backend.calls if method == "DELETE"
+    ]
+    assert delete_calls == [
+        (
+            "/api-deployer/deployments/deployment",
+            {"params": {"ignorePreDeleteErrors": True}},
+        )
+    ]
+    assert backend.settings["enabled"] is False
+
+
+def test_delete_published_version_calls_sdk(backend):
+    result = call(
+        deployer.delete_deployer_published_version,
+        backend,
+        source_id="source",
+        version="v1",
+    )
+    assert result == {"source_id": "source", "version": "v1", "status": "deleted"}
+    expected_path = (
+        "/project-deployer/projects/source/bundles/v1"
+        if backend.kind == "project"
+        else "/api-deployer/services/source/versions/v1"
+    )
+    assert [(method, path) for method, path, _ in backend.calls] == [
+        ("DELETE", expected_path)
+    ]
+
+
+def test_delete_published_item_calls_sdk(backend):
+    result = call(deployer.delete_deployer_published_item, backend, source_id="source")
+    assert result == {"source_id": "source", "status": "deleted"}
+    expected_path = (
+        "/project-deployer/projects/source"
+        if backend.kind == "project"
+        else "/api-deployer/services/source"
+    )
+    assert [(method, path) for method, path, _ in backend.calls] == [
+        ("DELETE", expected_path)
+    ]

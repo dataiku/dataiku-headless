@@ -198,7 +198,12 @@ EXPECTED_TOOLS_BY_MODULE = {
         }
     ),
     "project_bundles": frozenset(
-        {"list_project_bundles", "create_project_bundle", "publish_project_bundle"}
+        {
+            "list_project_bundles",
+            "create_project_bundle",
+            "publish_project_bundle",
+            "delete_project_bundle",
+        }
     ),
     "project_folders": frozenset(
         {

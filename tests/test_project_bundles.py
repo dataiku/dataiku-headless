@@ -85,6 +85,8 @@ class Backend:
                 "publishedBy": "user",
                 "secret": SECRET,
             }
+        if method == "DELETE":
+            return {"message": "Deleted Bundle", "secret": SECRET}
         raise AssertionError((method, path, kwargs))
 
     def _perform_empty(self, method, path, **kwargs):
@@ -252,6 +254,8 @@ def test_publish_requires_a_built_bundle(backend, state):
         ("publish_project_bundle", "project_key"),
         ("publish_project_bundle", "bundle_id"),
         ("publish_project_bundle", "published_project_key"),
+        ("delete_project_bundle", "project_key"),
+        ("delete_project_bundle", "bundle_id"),
     ],
 )
 def test_identifiers_rejected_before_any_sdk_call(backend, tool, field):
@@ -270,6 +274,7 @@ def test_identifiers_rejected_before_any_sdk_call(backend, tool, field):
         ("list_project_bundles", "GET"),
         ("create_project_bundle", "PUT"),
         ("publish_project_bundle", "POST"),
+        ("delete_project_bundle", "DELETE"),
     ],
 )
 @pytest.mark.parametrize("exception", [Timeout, DataikuException])
@@ -306,6 +311,7 @@ def test_bundle_tool_metadata_matches_effects():
             ("list_project_bundles", True, False),
             ("create_project_bundle", False, True),
             ("publish_project_bundle", False, True),
+            ("delete_project_bundle", False, True),
         ]:
             tool = await mcp.get_tool(name)
             assert tool.title
@@ -469,3 +475,17 @@ def test_list_redacts_export_options_without_returning_other_project_settings(ba
     assert result["export_options"]["credentials"] == "__DATAIKU_REDACTED__"
     assert SECRET not in json.dumps(result)
     assert "unrelated" not in result
+
+
+def test_delete_bundle_calls_sdk_and_returns_safe_receipt(backend):
+    result = call("delete_project_bundle", project_key=" SOURCE ", bundle_id=" v1 ")
+    assert result == {
+        "instance_name": "design",
+        "project_key": "SOURCE",
+        "bundle_id": "v1",
+        "status": "deleted",
+    }
+    assert SECRET not in json.dumps(result)
+    assert [(method, path) for method, path, _ in backend.calls] == [
+        ("DELETE", "/projects/SOURCE/bundles/exported/v1")
+    ]

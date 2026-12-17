@@ -164,8 +164,14 @@ namespaces or environment variables. See
 - `list_project_bundles`
 - `create_project_bundle`
 - `publish_project_bundle`
+- `delete_project_bundle`
 
 ## Safety Rules
+
+- Inspect `list_project_bundles` before and after calling `delete_project_bundle`.
+  Deleting a `FAILED` bundle frees that bundle ID for reuse; deleting a `BUILT`
+  bundle removes only the Design-node copy and does not delete copies already
+  published to Project Deployer or active on Automation.
 
 - Bundle tools package existing assets. Route flow and analytic changes through
   `./cobuild.md`.
