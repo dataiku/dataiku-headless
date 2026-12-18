@@ -7,7 +7,12 @@ credential, and certificate configuration.
 Inside a Code Studio, the hosting DSS instance is discovered automatically using
 its injected API ticket. No personal API key or setup popup is needed.
 
-Saved API keys and Code Studio tickets are kept out of the agent conversation.
+The setup page and the MCP tools keep saved API keys and Code Studio tickets out of
+the agent conversation. The saved profile file is plaintext, though, and an agent
+with shell or file access can still read it. Anything an agent reads becomes part of
+the conversation, which some agent clients store outside your machine. Do not let the
+agent open or print that file. If a key appears in a conversation, revoke it in
+Dataiku and save a new one in the instance manager.
 
 ## Manage saved instances
 

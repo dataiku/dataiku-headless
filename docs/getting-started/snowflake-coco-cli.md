@@ -10,6 +10,13 @@ into the conversation. Dataiku Headless also needs network access to the instanc
 and [uv 0.12.0 or later](https://docs.astral.sh/uv/getting-started/installation/).
 The setup flow checks for uv and, with your approval, can install it.
 
+CoCo records each prompt in your Snowflake account, including the agent's responses
+and the inputs and outputs of its tool calls (see
+[CoCo observability](https://docs.snowflake.com/en/user-guide/cortex-code/observability)).
+Users who can read those records can see anything the agent read during a session.
+Do not let CoCo open or print the saved profile file. If a key appears in a session,
+revoke it in Dataiku and save a new one.
+
 ## Install
 
 Run:
