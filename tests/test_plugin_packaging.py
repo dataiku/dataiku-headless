@@ -32,7 +32,7 @@ def _json(path: str) -> dict:
 
 
 @pytest.mark.parametrize(
-    "host", ["antigravity", "claude", "codex", "cortex", "cursor", "github"]
+    "host", ["antigravity", "claude", "codex", "cortex", "cursor", "devin", "github"]
 )
 def test_plugin_identity_matches_host(host):
     path = (
@@ -222,6 +222,46 @@ def test_antigravity_launches_from_an_unrelated_working_directory(tmp_path):
     cwd = Path(Template(server["cwd"]).substitute(variables))
     assert cwd == plugin_root
     # Replay path expansion with the test interpreter; native agy validation is separate.
+    result = subprocess.run(
+        [sys.executable, *args[4:], "--help"],
+        cwd=session_directory,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "Run the Dataiku MCP server." in result.stdout
+
+
+def test_devin_local_launches_from_an_unrelated_working_directory(tmp_path):
+    manifest = _json(".devin-plugin/plugin.json")
+    assert manifest["platforms"] == ["local"]
+    assert manifest["version"] == _json(".codex-plugin/plugin.json")["version"]
+    assert (ROOT / manifest["skills"]).is_dir()
+    assert (ROOT / manifest["logo"]).is_file()
+    server = manifest["mcpServers"]["dataiku"]
+    assert server["command"] == "uv"
+    # Saved profiles and inherited environment credentials use the shared setup flow.
+    assert "env" not in server
+    plugin_root = tmp_path / "installed plugin"
+    runtime = plugin_root / "runtime"
+    runtime.mkdir(parents=True)
+    shutil.copy2(ROOT / "runtime/run_mcp.py", runtime / "run_mcp.py")
+    session_directory = tmp_path / "customer project"
+    session_directory.mkdir()
+    args = [
+        Template(arg).substitute(PLUGIN_ROOT=str(plugin_root)) for arg in server["args"]
+    ]
+    assert args == [
+        "run",
+        "--quiet",
+        "--locked",
+        "--script",
+        str(runtime / "run_mcp.py"),
+        "--transport",
+        "stdio",
+    ]
+    # Replay runtime path expansion, without claiming native Devin compatibility.
     result = subprocess.run(
         [sys.executable, *args[4:], "--help"],
         cwd=session_directory,
