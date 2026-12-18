@@ -39,9 +39,25 @@ _environment_instances: list[DSSInstance] = []
 _current_instance: DSSInstance | None = None
 
 
-def _resolve_default_settings_path() -> Path:
-    cwd_settings_path = Path.cwd() / ".dataiku" / DEFAULT_SETTINGS_PATH.name
-    return cwd_settings_path if cwd_settings_path.exists() else DEFAULT_SETTINGS_PATH
+def _warn_about_ignored_working_directory_settings() -> None:
+    # A profile file in the working directory is not loaded implicitly: a cloned
+    # project could otherwise choose the instances, and the setup page would save
+    # new API keys inside that project. Use --settings-path to select it instead.
+    try:
+        ignored_path = Path.cwd() / ".dataiku" / DEFAULT_SETTINGS_PATH.name
+        if (
+            not ignored_path.exists()
+            or ignored_path.resolve() == DEFAULT_SETTINGS_PATH.resolve()
+        ):
+            return
+    except OSError:
+        return
+    logger.warning(
+        "Ignoring %s: profiles are no longer read from the working directory. "
+        "Move the file to %s or pass --settings-path.",
+        ignored_path,
+        DEFAULT_SETTINGS_PATH,
+    )
 
 
 def set_settings_path(path: Path | None) -> Path:
@@ -50,7 +66,8 @@ def set_settings_path(path: Path | None) -> Path:
     if path is not None:
         _settings_path = path.expanduser()
     else:
-        _settings_path = _resolve_default_settings_path()
+        _warn_about_ignored_working_directory_settings()
+        _settings_path = DEFAULT_SETTINGS_PATH
     _config = None
     _environment_instances = []
     _current_instance = None

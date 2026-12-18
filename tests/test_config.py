@@ -84,16 +84,32 @@ def test_stdio_config_uses_canonical_default(tmp_path, monkeypatch):
     assert stdio.get_settings_path() == stdio.DEFAULT_SETTINGS_PATH
 
 
-def test_stdio_config_prefers_existing_cwd_settings(tmp_path, monkeypatch):
-    stdio.DEFAULT_SETTINGS_PATH.parent.mkdir(parents=True)
-    stdio.DEFAULT_SETTINGS_PATH.write_text("{}")
+def test_stdio_config_ignores_cwd_settings(tmp_path, monkeypatch, caplog):
     settings_path = tmp_path / ".dataiku" / "stdio-config.json"
     settings_path.parent.mkdir()
     settings_path.write_text("{}")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(stdio, "_settings_path", None)
+    caplog.set_level("WARNING", logger="dataiku-mcp")
 
-    assert stdio.get_settings_path() == settings_path
+    assert stdio.get_settings_path() == stdio.DEFAULT_SETTINGS_PATH
+    assert str(settings_path.resolve()) in caplog.text
+    assert "--settings-path" in caplog.text
+
+    caplog.clear()
+    assert stdio.set_settings_path(settings_path) == settings_path
+    assert caplog.text == ""
+
+
+def test_stdio_config_does_not_warn_when_cwd_is_home(monkeypatch, caplog):
+    stdio.DEFAULT_SETTINGS_PATH.parent.mkdir(parents=True)
+    stdio.DEFAULT_SETTINGS_PATH.write_text("{}")
+    monkeypatch.chdir(stdio.DEFAULT_SETTINGS_PATH.parent.parent)
+    monkeypatch.setattr(stdio, "_settings_path", None)
+    caplog.set_level("WARNING", logger="dataiku-mcp")
+
+    assert stdio.get_settings_path() == stdio.DEFAULT_SETTINGS_PATH
+    assert caplog.text == ""
 
 
 @pytest.mark.parametrize("value", ["", "/unused/settings.json"])
@@ -150,9 +166,9 @@ def test_stdio_config_ignores_legacy_settings(
 
 
 def test_stdio_config_uses_canonical_when_legacy_also_exists(tmp_path, monkeypatch):
-    canonical_path = tmp_path / ".dataiku" / "stdio-config.json"
+    canonical_path = stdio.DEFAULT_SETTINGS_PATH
     legacy_path = canonical_path.with_name("config.json")
-    canonical_path.parent.mkdir()
+    canonical_path.parent.mkdir(parents=True)
     canonical_path.write_text("{}")
     legacy_path.write_text("{}")
     monkeypatch.chdir(tmp_path)
@@ -182,13 +198,12 @@ def test_stdio_getters_require_initialization():
         stdio.get_instances()
 
 
-@pytest.mark.parametrize("location", ["cwd", "home", "explicit"])
+@pytest.mark.parametrize("location", ["home", "explicit"])
 def test_stdio_config_migrates_missing_types_at_resolved_path(
     tmp_path, monkeypatch, location
 ):
     monkeypatch.chdir(tmp_path)
     path = {
-        "cwd": tmp_path / ".dataiku" / "stdio-config.json",
         "home": stdio.DEFAULT_SETTINGS_PATH,
         "explicit": tmp_path / "custom.json",
     }[location]
