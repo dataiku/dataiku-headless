@@ -24,7 +24,7 @@ dependencies = [
     "dataiku-api-client>=15.3.0",
     "pydantic>=2.14,<3",
     "python-dotenv",
-    "requests>=2.32",
+    "requests>=2.32.3",
     "six>=1.17,<2",
     "truststore>=0.10.5,<0.11",
 ]

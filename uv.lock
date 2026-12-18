@@ -517,7 +517,7 @@ requires-dist = [
     { name = "fastmcp", specifier = ">=3.4.5,<4" },
     { name = "pydantic", specifier = ">=2.14,<3" },
     { name = "python-dotenv" },
-    { name = "requests", specifier = ">=2.32" },
+    { name = "requests", specifier = ">=2.32.3" },
     { name = "six", specifier = ">=1.17,<2" },
     { name = "truststore", specifier = ">=0.10.5,<0.11" },
 ]
