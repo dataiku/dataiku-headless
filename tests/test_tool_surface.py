@@ -49,6 +49,8 @@ EXPECTED_TOOLS_BY_MODULE = {
         {
             "answer_cobuild_confirmation",
             "answer_cobuild_question",
+            "approve_cobuild_plan",
+            "detach_cobuild_plan",
             "get_cobuild_turn_status",
             "list_cobuild_conversations",
             "list_cobuild_skills",

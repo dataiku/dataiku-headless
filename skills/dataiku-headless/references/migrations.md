@@ -26,7 +26,7 @@ The purpose of this phase is to inspect the project to be migrated (i.e. the `so
     * List of the input data sources.
     * Explain the role of each source in accomplishing the Business Intent.
   - Dataiku Migration Plan (discover and read the needed Dataiku guides, starting with `../SKILL.md`):
-    * Translate the source bundle logic into a plan for a Dataiku Flow. The migrated flow must use only visual recipe families unless the user explicitly requests a code-based transformation. Do not choose a Code recipe because it seems easier, faster, more reliable, or more expressive. If the user did not explicitly ask for code, keep searching for a visual-recipe implementation.
+    * Plan the Dataiku Flow around source business logic, expected outputs, and required constraints. Let Cobuild choose implementation details unless the user or a verified constraint requires them (`./cobuild.md`). Migrations require visual recipes unless the user explicitly requests code; convenience or difficulty is not an exception (see Visual-only rule).
     * The migrated Dataiku Flow **must** start from the same input datasets as the source bundle; it is forbidden to upload locally derived substitutes for source inputs, and must not upload any cleaned, filtered, joined, aggregated, ranked, summarized, or final-result table as if it were a source dataset.
     * The requested final output dataset must be produced in Dataiku from those migrated source datasets through one or more Dataiku recipes; uploading a precomputed final output dataset is not a valid migration.
     * Time semantics: source now-functions remain `now()` in delivery; use a temporary as-of pin for historical parity, then restore and re-verify live behavior.
@@ -45,6 +45,8 @@ The purpose of this phase is to inspect the project to be migrated (i.e. the `so
 
 Create the Dataiku project. If no project key is specified in the user message, create the project using a sensible project key.
 Read the Migration Plan from `<bundle_dir>/migration_v<n>/migration_plan.md` and build the Dataiku project via Cobuild (`./cobuild.md`).
+
+Include the [visual-only rule](#visual-only-rule) in every Cobuild message that plans, revises, or builds a migrated transformation. Say “Use visual recipes only” and let Cobuild choose the specific visual recipes. If the user explicitly requests code, name the exact part where code is allowed and require visual recipes for the rest. Check that any native Cobuild draft respects this constraint before approving it.
 
 Execute the build as a sequence of coherent, independently verifiable units of work — typically one recipe, or one bounded group of related assets, per Cobuild turn. After each unit, inspect and verify the result before instructing the next; never send one monolithic instruction covering the whole flow.
 

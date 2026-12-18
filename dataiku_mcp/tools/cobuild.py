@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import threading
 import uuid
 from copy import copy
@@ -24,11 +25,16 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Annotated, Literal
 
+from dataikuapi.dss.cobuild import (
+    CobuildConversationMode,
+    CobuildPlan,
+    CobuildPlanMilestone,
+)
 from fastmcp import Context
 from pydantic import Field
 
 from ..instance_policy import PROJECT_EDIT_POLICY
-from ..auth import get_dss_client
+from ..auth import get_dataiku_version, get_dss_client
 from ..config import request
 from ..executors import run_blocking, run_cobuild_blocking
 from ..server import DSS_INDEPENDENT_TOOL_TAG, mcp
@@ -43,6 +49,7 @@ TURN_WAIT_TIMEOUT_SECONDS = 240
 
 ProjectKey = Annotated[str, Field(description="Must match the conversation's project.")]
 ClientApplication = Literal["dataiku-headless", "dataiku-migrate"]
+ConversationMode = Literal["BUILD", "PLAN"]
 IntelligenceLevel = Literal["LIGHT", "MEDIUM", "HIGH", "VERY_HIGH"]
 
 
@@ -67,6 +74,33 @@ class _Conversation:
 
 
 _conversations: dict[str, _Conversation] = {}
+
+
+def _require_plan_support(client) -> None:
+    # Older Dataiku servers may ignore conversationMode instead of rejecting PLAN.
+    version = get_dataiku_version(client)
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:[-+].+)?", version)
+    requirement = (
+        "Native Cobuild plans require Dataiku 14.7.5+ on the 14.7 line, "
+        "15.0.2+ on the 15.0 line, or 15.1+."
+    )
+    if match is None:
+        raise ValueError(
+            "Cannot verify native Cobuild plan support because the Dataiku version "
+            f"is unavailable or unrecognized. {requirement} "
+            "No plan operation was sent. BUILD mode remains available."
+        )
+    major, minor, patch = map(int, match.groups())
+    supported = (
+        (major == 14 and (minor, patch) >= (7, 5))
+        or (major == 15 and (minor, patch) >= (0, 2))
+        or major > 15
+    )
+    if not supported:
+        raise ValueError(
+            f"Dataiku {version} does not support native Cobuild plans. {requirement} "
+            "No plan operation was sent. BUILD mode remains available."
+        )
 
 
 def _project_url(entry: _Conversation) -> str:
@@ -107,10 +141,44 @@ def _require_conversation_entry(
     return entry
 
 
+def _plan_status(item: CobuildPlan | CobuildPlanMilestone) -> str:
+    try:
+        return item.status.value
+    except ValueError:
+        # A newer Dataiku status must not discard the result of a completed turn.
+        return "UNKNOWN"
+
+
+def _plan_summary(plan: CobuildPlan) -> dict:
+    return omit_empty(
+        {
+            "id": plan.id,
+            "status": _plan_status(plan),
+            "title": plan.title,
+            "description": plan.description,
+            "milestones": [
+                omit_empty(
+                    {
+                        "id": milestone.id,
+                        "status": _plan_status(milestone),
+                        "title": milestone.title,
+                        "steps": milestone.steps,
+                        "completion_checklist": milestone.completion_checklist,
+                        "output_description_summary": milestone.output_description_summary,
+                    }
+                )
+                for milestone in plan.milestones
+            ],
+        }
+    )
+
+
 def _terminal_turn_result(
     conversation_id: str, entry: _Conversation, turn: _Turn, response
 ) -> dict:
-    response_type = str(getattr(response, "type", ""))
+    # The SDK returns no response body when detaching a plan.
+    response_type = "plan_detached" if response is None else str(response.type)
+    updated_plan = getattr(response, "updated_plan", None)
     confirmation_requested = bool(
         getattr(response, "is_confirmation_request", False)
         or response_type == "delete_confirmation_request"
@@ -151,6 +219,8 @@ def _terminal_turn_result(
                 "default_answer_set": getattr(response, "default_answer_set", None),
             }
         )
+    if updated_plan is not None:
+        result["plan"] = _plan_summary(updated_plan)
     if is_error:
         result["error_type"] = "cobuild_response"
     return omit_empty(result)
@@ -224,6 +294,26 @@ def _require_current_turn(
             f"{status_payload} and inspect the result before answering."
         )
     return current_turn
+
+
+def _require_no_pending_input(conversation_id: str, entry: _Conversation) -> None:
+    current_turn = entry.turn
+    if current_turn and current_turn.task.result()["is_confirmation_request"]:
+        status_payload = _turn_status_payload(conversation_id, entry, current_turn)
+        raise ValueError(
+            f"Cobuild conversation '{conversation_id}' has a pending confirmation "
+            f"request with turn_id '{current_turn.id}'. First call "
+            f"get_cobuild_turn_status with {status_payload} and inspect the result, "
+            "then call answer_cobuild_confirmation."
+        )
+    if current_turn and current_turn.task.result()["is_question_request"]:
+        status_payload = _turn_status_payload(conversation_id, entry, current_turn)
+        raise ValueError(
+            f"Cobuild conversation '{conversation_id}' has a pending question "
+            f"request with turn_id '{current_turn.id}'. Call answer_cobuild_question "
+            f"only after retrieving and inspecting get_cobuild_turn_status with "
+            f"{status_payload}."
+        )
 
 
 def _start_turn(conversation_id: str, entry: _Conversation, check, call) -> _Turn:
@@ -374,46 +464,139 @@ async def send_cobuild_message(
         list[str] | None, Field(description="Skill names from list_cobuild_skills.")
     ] = None,
     intelligence_level: IntelligenceLevel | None = None,
+    conversation_mode: Annotated[
+        ConversationMode,
+        Field(
+            description=(
+                "BUILD is the default. PLAN drafts without editing assets. "
+                "PLAN requires Dataiku 14.7.5+ on the 14.7 line, "
+                "15.0.2+ on the 15.0 line, or 15.1+."
+            )
+        ),
+    ] = "BUILD",
 ) -> str:
-    """Ask Cobuild to inspect a project, or to build or change assets."""
+    """Ask Cobuild to inspect or build, or draft a plan for complex work."""
     conversation_id = _require_non_empty_string(conversation_id, "conversation_id")
     project_key = _require_non_empty_string(project_key, "project_key")
     message = _require_non_empty_string(message, "message")
     folder_ids = require_non_empty_strings(
         allow_edit_managed_folder_contents or [], "allow_edit_managed_folder_contents"
     )
+    if conversation_mode == "PLAN" and (allow_edit_project or folder_ids):
+        raise ValueError("Project and folder edit grants require BUILD mode.")
     skill_names = require_non_empty_strings(skills or [], "skills")
     await ctx.info(f"Sending Cobuild message to conversation {conversation_id}...")
     entry = _require_conversation_entry(conversation_id, project_key)
 
     def check():
-        current_turn = entry.turn
-        if current_turn and current_turn.task.result()["is_confirmation_request"]:
-            status_payload = _turn_status_payload(conversation_id, entry, current_turn)
-            raise ValueError(
-                f"Cobuild conversation '{conversation_id}' has a pending confirmation "
-                f"request with turn_id '{current_turn.id}'. First call "
-                f"get_cobuild_turn_status with {status_payload} and inspect the result, "
-                "then call answer_cobuild_confirmation."
-            )
-        if current_turn and current_turn.task.result()["is_question_request"]:
-            status_payload = _turn_status_payload(conversation_id, entry, current_turn)
-            raise ValueError(
-                f"Cobuild conversation '{conversation_id}' has a pending question "
-                f"request with turn_id '{current_turn.id}'. Call answer_cobuild_question "
-                f"only after retrieving and inspecting get_cobuild_turn_status with "
-                f"{status_payload}."
-            )
+        _require_no_pending_input(conversation_id, entry)
 
     def call():
         entry.sdk_conversation.client = get_dss_client(entry.client_application)
+        if conversation_mode == "PLAN":
+            _require_plan_support(entry.sdk_conversation.client)
         return entry.sdk_conversation.send_message(
             message,
             allow_edit_project=allow_edit_project,
             allow_edit_managed_folder_contents=folder_ids,
             skills=skill_names,
             intelligence_level=intelligence_level,
+            conversation_mode=CobuildConversationMode(conversation_mode),
         )
+
+    turn = _start_turn(conversation_id, entry, check, call)
+    return compact_json(await _wait_for_turn(conversation_id, entry, turn))
+
+
+@mcp.tool(
+    meta=PROJECT_EDIT_POLICY,
+    title="Approve Cobuild Plan",
+    annotations={
+        "readOnlyHint": False,
+        "destructiveHint": True,
+        "idempotentHint": False,
+        "openWorldHint": False,
+    },
+)
+async def approve_cobuild_plan(
+    conversation_id: str,
+    project_key: ProjectKey,
+    turn_id: Annotated[
+        str, Field(description="Current turn holding the reviewed draft.")
+    ],
+    allow_edit_project: bool = False,
+    allow_edit_managed_folder_contents: Annotated[
+        list[str] | None,
+        Field(
+            description="Managed folder IDs whose files Cobuild may modify this turn."
+        ),
+    ] = None,
+    intelligence_level: IntelligenceLevel | None = None,
+) -> str:
+    """Approve a reviewed draft and start executing it in Cobuild.
+
+    Requires Dataiku 14.7.5+ on the 14.7 line, 15.0.2+ on the 15.0 line, or 15.1+.
+    """
+    conversation_id = _require_non_empty_string(conversation_id, "conversation_id")
+    project_key = _require_non_empty_string(project_key, "project_key")
+    turn_id = _require_non_empty_string(turn_id, "turn_id")
+    entry = _require_conversation_entry(conversation_id, project_key)
+    folder_ids = require_non_empty_strings(
+        allow_edit_managed_folder_contents or [], "allow_edit_managed_folder_contents"
+    )
+
+    def check():
+        current_turn = _require_current_turn(conversation_id, entry, turn_id)
+        _require_no_pending_input(conversation_id, entry)
+        result = current_turn.task.result()
+        if (
+            result["status"] != "completed"
+            or result.get("plan", {}).get("status") != "DRAFT"
+        ):
+            raise ValueError(
+                "The current turn does not hold a draft Cobuild plan to approve. "
+                "Ask Cobuild in PLAN mode to update the draft, then review it."
+            )
+
+    def call():
+        entry.sdk_conversation.client = get_dss_client(entry.client_application)
+        _require_plan_support(entry.sdk_conversation.client)
+        return entry.sdk_conversation.approve_plan(
+            allow_edit_project=allow_edit_project,
+            allow_edit_managed_folder_contents=folder_ids,
+            intelligence_level=intelligence_level,
+        )
+
+    turn = _start_turn(conversation_id, entry, check, call)
+    return compact_json(await _wait_for_turn(conversation_id, entry, turn))
+
+
+@mcp.tool(
+    meta=PROJECT_EDIT_POLICY,
+    title="Detach Cobuild Plan",
+    annotations={
+        "readOnlyHint": False,
+        "destructiveHint": True,
+        "idempotentHint": False,
+        "openWorldHint": False,
+    },
+)
+async def detach_cobuild_plan(conversation_id: str, project_key: ProjectKey) -> str:
+    """Discard the attached plan and return to Cobuild Build mode.
+
+    Requires Dataiku 14.7.5+ on the 14.7 line, 15.0.2+ on the 15.0 line, or 15.1+.
+    """
+    conversation_id = _require_non_empty_string(conversation_id, "conversation_id")
+    project_key = _require_non_empty_string(project_key, "project_key")
+    entry = _require_conversation_entry(conversation_id, project_key)
+
+    def check():
+        _require_no_pending_input(conversation_id, entry)
+
+    def call():
+        entry.sdk_conversation.client = get_dss_client(entry.client_application)
+        _require_plan_support(entry.sdk_conversation.client)
+        entry.sdk_conversation.detach_plan()
 
     turn = _start_turn(conversation_id, entry, check, call)
     return compact_json(await _wait_for_turn(conversation_id, entry, turn))

@@ -1,13 +1,13 @@
 ---
 name: code-recipes
-description: Conceptual guide to Dataiku Code recipe selection when a user explicitly requests a code-based transformation.
+description: Interpret Dataiku Code recipes and gather context for Cobuild.
 ---
 
 # Code Recipes
 
-Read this reference only after the user explicitly requests a code-based transformation. Complexity, libraries, or custom logic do not independently justify a Code recipe; use a visual recipe unless code is explicitly requested.
+Use this reference when inspecting an existing Code recipe, when Cobuild proposes one, or when the user requests code. Leave recipe selection to Cobuild within the user's requirements and verified constraints. If specifying a type, prefer a visual recipe unless the user requests code. For migrations, follow the [visual-only rule](../../migrations.md#visual-only-rule).
 
-| Type | Use after code is explicitly requested |
+| Type | Purpose |
 | --- | --- |
 | `python` | Python transformation. |
 | `r` | R transformation. |
