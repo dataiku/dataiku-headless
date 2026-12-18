@@ -273,3 +273,26 @@ with requests.Session() as session:
         cert_path,
         key_path,
     )
+
+
+def test_truststore_private_internals_still_exist():
+    """Fail loudly if truststore renames internals the TLS opt-out relies on."""
+    import truststore
+    import truststore._api as truststore_api
+
+    from dataiku_mcp.utils.tls import _UnverifiedSSLContext
+
+    assert callable(truststore_api._verify_peercerts)
+    context = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    assert isinstance(context._ctx, ssl.SSLContext)
+    assert not isinstance(context._ctx, truststore.SSLContext)
+    # truststore hooks verification into SSLObject; the workaround must undo it.
+    assert context._ctx.sslobject_class is not ssl.SSLObject
+    assert hasattr(context._ctx, "sslsocket_class")
+
+    unverified = _UnverifiedSSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    assert unverified._ctx.sslsocket_class is ssl.SSLSocket
+    assert unverified._ctx.sslobject_class is ssl.SSLObject
+    assert unverified.verify_mode == ssl.CERT_NONE
+    assert unverified._ctx.verify_mode == ssl.CERT_NONE
+    assert not unverified.check_hostname

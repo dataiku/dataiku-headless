@@ -23,10 +23,20 @@ import truststore
 class _UnverifiedSSLContext(truststore.SSLContext):
     """Use stdlib TLS without truststore's post-handshake verification.
 
-    truststore 0.10.5 still rejects some macOS policy errors with CERT_NONE.
+    truststore 0.10.5 still rejects some macOS policy errors with CERT_NONE:
+    it only tolerates errSecNotTrusted and errSecCertificateExpired, so other
+    Apple policy failures (validity period too long, missing EKU, ...) still
+    raise. See
+    https://github.com/sethmlarson/truststore/blob/ddb380b919e4589c188e2fbc4f615fed49a37626/src/truststore/_macos.py#L536-L543
+    and the related https://github.com/sethmlarson/truststore/issues/274.
+    Remove this workaround once truststore skips native policy checks when
+    verification is disabled.
+
     Its private backing context is needed because global SSL injection also
     patches the stdlib context setters. Keep that dependency isolated here;
     never change the process-wide truststore configuration for a request.
+    tests/test_tls_trust.py::test_truststore_private_internals_still_exist
+    fails if truststore renames the internals used here.
     """
 
     def __init__(self, protocol):
