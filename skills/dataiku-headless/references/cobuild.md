@@ -44,7 +44,7 @@ Do not use this guide when:
 3. Reuse a known `conversation_id` only with its matching `project_key`. For a requested continuation without an available ID, use `list_cobuild_conversations` to rediscover it.
 4. Start a conversation with `start_cobuild_conversation` only when no existing conversation applies. Keep the default `client_application` unless the calling workflow names another value.
 5. Send the grounded request through `send_cobuild_message` with `conversation_id` and `project_key`. Omit `conversation_mode` for the default `"BUILD"`; see Optional Plan Mode below. Set `allow_edit_project=true` only for authorized changes; it defaults to `false`.
-6. A message, confirmation answer, or question answer waits for up to 240 seconds by default. If it returns `status=queued` or `status=in_progress`, keep calling `get_cobuild_turn_status` with its exact `turn_id` until it returns a terminal result; never resend the instruction. Cobuild has a finite server-side timeout, so this polling does not continue indefinitely.
+6. A message, confirmation answer, or question answer waits for up to 240 seconds by default. If it returns `status=queued` or `status=in_progress`, keep calling `get_cobuild_turn_status` with its exact `turn_id`; never resend the instruction. A transport failure can end the local wait with `status=outcome_unknown` even if Dataiku completed the work. Follow Response Loss and Verification below instead of continuing to poll or replaying the message.
 7. If an interrupted call loses its response, use `list_cobuild_conversations` to recover the conversation's `current_turn_id`. When it is present, call `get_cobuild_turn_status` before doing anything else; when it is absent, a new message may be sent.
 8. Independent work may continue while a turn is pending. Retain its `conversation_id` and `turn_id`, then poll again after each bounded unit of independent work and before any dependent action or completion report.
 9. Retain the returned `conversation_id` for follow-up work.
@@ -76,12 +76,33 @@ Treat Cobuild as the Dataiku implementation expert. Convey intent and evidence, 
 - State the outcome or question, relevant object names, inputs, expected outputs, and constraints in plain language. For edits, identify behavior to preserve.
 - Preserve explicit user requirements, including names, formats, and implementation choices. Otherwise leave recipe types, intermediate assets, formulas, processors, engines, and configuration fields to Cobuild. Add technical instructions only for verified constraints, explaining why; if specifying a recipe type, prefer visual unless the user requests code.
 - Separate observations from hypotheses. Raw settings may be inactive or mode-dependent; ask Cobuild to assess uncertain behavior and reassess assumptions when its findings conflict with them.
-- Keep each turn focused on one outcome, which may span several assets. Split large work into meaningful milestones. After a timeout, inspect saved state and request only remaining work.
+- Keep each turn focused on one outcome, which may span several assets. Split large work into meaningful milestones. After a confirmed failed or stopped run, inspect saved state and request only remaining work. For response loss, follow the recovery rules below first.
 - Verify through direct reads (for example `./datasets.md` or `./dashboards.md`), rather than Cobuild's own report. For library source, give the destination path chosen per `./project-libraries.md`.
 - For a requested Dataiku Agent Skill, use a `name` returned by `list_cobuild_skills` in `skills`; selection applies to one message. Creating a skill alone does not make it selectable in Cobuild.
 - Leave `intelligence_level` unset for Dataiku defaults; specify it only when requested and supported.
 
 For example, ask “Using `orders`, create a monthly sales summary by region, with total revenue and order count,” rather than prescribing Prepare and Group recipes, intermediate datasets, and formulas. Object names here are illustrative; discover actual names.
+
+## Response Loss and Verification
+
+`outcome_unknown` means the response was lost; Dataiku may still be running or
+may have completed the work. The retained result keeps the conversation/turn IDs
+and sanitized error type. Further turns in that conversation remain blocked.
+
+1. Stop polling. Do not resend the request, answer old questions/confirmations,
+   or abort work to force a response.
+2. Use read tools to verify saved assets, data, settings, and job statuses against
+   the user's requirements. Do not rebuild or mutate assets during verification.
+3. Report what is independently verified and what remains unknown, explicitly
+   noting the missing Cobuild reply. Never infer execution or plan milestone
+   states from saved outputs alone. If inconclusive, provide the retained IDs
+   and ask the user to inspect the conversation in the Dataiku UI.
+4. Before starting a fresh conversation for further authorized work, confirm the
+   original execution is idle in the UI. Request only remaining work.
+
+The [socket timeout](../../../docs/connecting-to-dataiku.md#cobuild-response-timeouts)
+does not cancel server-side work or recover the final reply. Restarting Headless
+loses retained IDs and does not establish that Dataiku has stopped.
 
 ## Preferred Tools
 
@@ -112,7 +133,7 @@ For example, ask “Using `orders`, create a monthly sales summary by region, wi
 - If an MCP answer returns "No pending question/confirmation found," it may have been answered in the UI or invalidated server-side. Do not retry; inspect the project or UI state, then continue the same conversation with a new message if appropriate.
 - Answer a question only when the user request or inspected context determines the answer. Otherwise, ask the user.
 - Honor `question.allow_multiple_answers` and `question.allow_custom_answer`; set `used_custom_answer=true` when supplying a custom free-text answer.
-- When a turn is `queued` or `in_progress`, retain its exact IDs and continue polling until its terminal result. Independent work is allowed, but do not send another message in the same conversation, take an action that depends on the turn succeeding, or report the relevant Cobuild work complete while it remains pending.
+- When a turn is `queued` or `in_progress`, retain its exact IDs and continue polling until `completed`, `failed`, or `outcome_unknown`. Independent work is allowed, but do not send another message in the same conversation, take an action that depends on the turn succeeding, or report the relevant Cobuild work complete while it remains pending. For `outcome_unknown`, use the read-only verification workflow above and keep the uncertain conversation blocked.
 - Approve a deletion only when its scope clearly matches the user's stated intent. If it is broader, ambiguous, or surprising, clarify with the user before responding.
 - Before triggering a build-affecting prompt, check `./jobs.md` if there's any chance the same flow objects are already mid-build elsewhere — don't kick off overlapping work.
 - If Cobuild cannot perform the request and no direct tool covers it, stop and report the gap. Include the Dataiku version when known, but attribute the gap to that version only when the requirement is established; otherwise, do not guess or fall back to raw APIs.

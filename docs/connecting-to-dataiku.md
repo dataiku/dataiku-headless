@@ -74,4 +74,22 @@ credentials or environment types, unsupported types, and duplicate environment n
 Settings load at startup. Changes through the setup page or instance tools refresh
 the saved profiles immediately; manual file edits and environment changes require a restart.
 
+## Cobuild response timeouts
+
+Retained Cobuild messages, plan approval/detachment, and question/confirmation
+answers use a **10-second connection timeout** and a **480-second socket-read
+timeout**. The read limit measures socket inactivity, not total execution time.
+It can expire during legitimate long runs and does not cancel work in Dataiku.
+
+Set `DKU_COBUILD_READ_TIMEOUT_SECONDS` to a finite positive number of seconds in
+the MCP server's environment (or the launcher's repository-root `.env`) to change
+the read limit, then restart the server. This is separate from the existing
+240-second inline MCP wait, after which callers poll a pending turn.
+
+If a response is lost, truncated, or replaced by a gateway error (HTTP 408, 502,
+503, or 504), Headless returns `outcome_unknown` and blocks further turns in that
+retained conversation. The agent verifies saved work with read tools; it cannot
+retrieve the missing final reply. Confirm the original execution is idle in the
+Dataiku UI before starting a fresh conversation. Never automatically resend the edit.
+
 [Back to the README](../README.md)

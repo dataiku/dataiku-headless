@@ -21,7 +21,9 @@ import threading
 from types import SimpleNamespace
 
 import pytest
+import requests
 from dataikuapi.dss.cobuild import CobuildAssistantResponse, CobuildConversationMode
+from dataikuapi.utils import DataikuException
 from dataiku_mcp.config import request
 from dataiku_mcp.tools import cobuild
 
@@ -171,6 +173,9 @@ def environment(monkeypatch):
     active_instance = {"name": "instance-a", "url": "https://a.example.com"}
     client = Client()
     monkeypatch.setattr(cobuild, "get_dss_client", lambda *_: client)
+    monkeypatch.setattr(
+        cobuild, "get_cobuild_client", lambda *args: cobuild.get_dss_client(*args)
+    )
     monkeypatch.setattr(
         request,
         "get_pinned_instance",
@@ -765,9 +770,9 @@ def test_timeout_retains_one_turn_until_its_result_is_polled(environment, monkey
     ]
 
 
-def test_sdk_exception_does_not_wedge_the_conversation(environment):
+def test_backend_rejection_does_not_wedge_the_conversation(environment):
     client, _ = environment
-    client.conversation.error = ConnectionError("connection failed")
+    client.conversation.error = DataikuException("request rejected")
 
     async def scenario():
         await start()
@@ -782,6 +787,100 @@ def test_sdk_exception_does_not_wedge_the_conversation(environment):
 
     run(scenario())
     assert len(client.conversation.send_calls) == 2
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        requests.ReadTimeout("sensitive timeout URL and credentials"),
+        requests.ConnectionError("sensitive connection details"),
+        requests.exceptions.ChunkedEncodingError("sensitive truncated response"),
+        requests.exceptions.JSONDecodeError("sensitive response", "", 0),
+    ],
+)
+def test_uncertain_outcome_is_retained_redacted_and_blocks_all_turns(
+    environment, error
+):
+    client, _ = environment
+    client.conversation.error = error
+
+    async def scenario():
+        await start()
+        unknown = await send(allow_edit_project=True)
+        assert unknown["status"] == "outcome_unknown"
+        assert unknown["error_type"] == type(error).__name__
+        assert unknown["project_url"] == PROJECT_URL
+        assert "sensitive" not in json.dumps(unknown)
+        assert "Do not resend" in unknown["message"]
+        assert await poll(unknown["turn_id"]) == unknown
+
+        listing = json.loads(
+            await cobuild.list_cobuild_conversations("PROJECT", Context())
+        )
+        rows = listing["conversations"]
+        row = dict(zip(rows["columns"], rows["rows"][0]))
+        assert row["current_turn_status"] == "outcome_unknown"
+        assert row["current_turn_id"] == unknown["turn_id"]
+
+        operations = [
+            lambda: send(),
+            lambda: send(conversation_mode="PLAN"),
+            lambda: cobuild.approve_cobuild_plan(
+                "conversation-1", "PROJECT", unknown["turn_id"]
+            ),
+            lambda: cobuild.detach_cobuild_plan("conversation-1", "PROJECT"),
+            lambda: answer(unknown["turn_id"]),
+            lambda: answer_question(unknown["turn_id"], ["answer"]),
+        ]
+        for operation in operations:
+            with pytest.raises(ValueError, match="unknown outcome") as blocked:
+                await operation()
+            assert unknown["turn_id"] in str(blocked.value)
+        assert client.conversation.send_calls == [("do work", True)]
+        assert not client.conversation.approve_calls
+        assert not client.conversation.detach_calls
+        assert not client.conversation.answer_calls
+        assert not client.conversation.question_answer_calls
+
+        # Direct read-only discovery remains usable and does not clear the barrier.
+        assert json.loads(
+            await cobuild.list_cobuild_skills("conversation-1", "PROJECT")
+        )["skills"]
+        assert await poll(unknown["turn_id"]) == unknown
+
+    run(scenario())
+
+
+def test_every_retained_operation_uses_the_bounded_client(environment, monkeypatch):
+    client, _ = environment
+    calls = []
+
+    def bounded(application):
+        calls.append(application)
+        return client
+
+    monkeypatch.setattr(cobuild, "get_cobuild_client", bounded)
+    client.conversation.next_send = Response("question", is_question_request=True)
+    client.conversation.next_question_answer = Response(
+        "delete", is_confirmation_request=True
+    )
+
+    async def scenario():
+        await start()
+        question = await send()
+        await poll(question["turn_id"])
+        confirmation = await answer_question(question["turn_id"], ["answer"])
+        await poll(confirmation["turn_id"])
+        await answer(confirmation["turn_id"], "CANCEL")
+        client.conversation.next_send = plan_response("DRAFT", "Fixture")
+        draft = await send(conversation_mode="PLAN")
+        await cobuild.approve_cobuild_plan(
+            "conversation-1", "PROJECT", draft["turn_id"], allow_edit_project=True
+        )
+        await cobuild.detach_cobuild_plan("conversation-1", "PROJECT")
+
+    run(scenario())
+    assert calls == ["dataiku-headless"] * 6
 
 
 def test_turn_status_waits_for_and_returns_the_terminal_result(
@@ -1026,7 +1125,7 @@ def test_every_payload_carries_the_project_url(environment, monkeypatch):
 
 def test_failed_turn_payload_carries_the_project_url(environment):
     client, _ = environment
-    client.conversation.error = ConnectionError("connection failed")
+    client.conversation.error = DataikuException("request rejected")
 
     async def scenario():
         await start()

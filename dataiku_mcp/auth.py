@@ -15,6 +15,8 @@
 """Authentication and Dataiku client creation."""
 
 import logging
+import math
+import os
 from urllib.parse import urlparse
 
 import dataikuapi
@@ -26,6 +28,9 @@ from .executors import run_blocking
 from .utils.tls import disable_certificate_verification
 
 logger = logging.getLogger("dataiku-mcp")
+
+COBUILD_CONNECT_TIMEOUT_SECONDS = 10
+COBUILD_READ_TIMEOUT_SECONDS = 480
 
 
 def get_dss_client(
@@ -57,6 +62,33 @@ def get_dss_client(
         disable_certificate_verification(client._session)
     else:
         client._session.verify = current_instance.encrypted_rpc_cert_path or True
+    return client
+
+
+def get_cobuild_client(
+    client_application: str = "dataiku-headless",
+) -> dataikuapi.DSSClient:
+    """Bound Cobuild's network waits without changing other SDK clients."""
+    setting = "DKU_COBUILD_READ_TIMEOUT_SECONDS"
+    try:
+        read_timeout = float(os.environ.get(setting, COBUILD_READ_TIMEOUT_SECONDS))
+    except ValueError:
+        raise ValueError(f"{setting} must be a finite positive number") from None
+    if not math.isfinite(read_timeout) or read_timeout <= 0:
+        raise ValueError(f"{setting} must be a finite positive number")
+
+    client = get_dss_client(client_application)
+    request_with_auth = client._session.request
+
+    def bounded_request(*args, **kwargs):
+        kwargs["timeout"] = (COBUILD_CONNECT_TIMEOUT_SECONDS, read_timeout)
+        response = request_with_auth(*args, **kwargs)
+        # Preserve gateway status before the SDK reduces it to exception text.
+        if response.status_code in {408, 502, 503, 504}:
+            response.raise_for_status()
+        return response
+
+    client._session.request = bounded_request
     return client
 
 

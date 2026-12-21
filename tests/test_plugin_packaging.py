@@ -114,6 +114,7 @@ def test_environment_configuration_is_passed_through():
         "DKU_BACKEND_PORT",
         "DKU_API_TICKET",
         "DKU_SERVER_CERT",
+        "DKU_COBUILD_READ_TIMEOUT_SECONDS",
     }.issubset(variables)
 
 
