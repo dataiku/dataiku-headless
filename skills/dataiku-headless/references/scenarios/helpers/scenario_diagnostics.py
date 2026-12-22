@@ -27,12 +27,13 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import gzip
 import io
 import json
 import os
+import re
 import sys
 import zipfile
+import zlib
 from typing import Any
 
 DEFAULT_MAX_TOTAL_BYTES = 1024 * 1024 * 1024
@@ -40,6 +41,7 @@ MAX_JSON_METADATA_BYTES = 64 * 1024
 MAX_ENTRIES = 2000
 MAX_NESTED_ZIP_DEPTH = 2
 MAX_LINE_CHARS = 1024 * 1024
+READ_CHUNK_BYTES = 64 * 1024
 
 IGNORED_BASENAMES = {"localconfig.zip", ".ds_store"}
 IGNORED_DIRS = {"__macosx"}
@@ -65,8 +67,16 @@ CRU_PROCESS_KEYS = (
 
 def _read_limited(zf: zipfile.ZipFile, info: zipfile.ZipInfo, limit: int) -> bytes:
     """Read at most limit uncompressed bytes from an archive entry."""
+    if limit <= 0:
+        return b""
     with zf.open(info) as handle:
-        return handle.read(limit)
+        chunks = bytearray()
+        while len(chunks) < limit:
+            chunk = handle.read(min(READ_CHUNK_BYTES, limit - len(chunks)))
+            if not chunk:
+                break
+            chunks.extend(chunk)
+        return bytes(chunks)
 
 
 def _is_number(value: Any) -> bool:
@@ -126,10 +136,14 @@ def _cpu_total_ms(detail: dict | None) -> float | None:
     total = _metric(detail, "cpuTotalMS")
     if total is not None:
         return total
-    user = _metric(detail, "cpuUserTimeMS")
-    system = _metric(detail, "cpuSystemTimeMS")
-    if user is not None or system is not None:
-        return (user or 0) + (system or 0)
+    for user_field, system_field in (
+        ("userTimeMS", "systemTimeMS"),
+        ("cpuUserTimeMS", "cpuSystemTimeMS"),
+    ):
+        user = _metric(detail, user_field)
+        system = _metric(detail, system_field)
+        if user is not None and system is not None:
+            return user + system
     return None
 
 
@@ -241,13 +255,17 @@ def _parse_cru_lines(text: str, source: str, records: dict[str, dict]) -> int:
         if payload is None:
             continue
         record_id, record = _build_record(payload, source)
-        records.setdefault(record_id, record)
+        previous = records.get(record_id)
+        if previous is None or (
+            _step_of(source) != "(root)" and _step_of(previous["source"]) == "(root)"
+        ):
+            records[record_id] = record
     return malformed
 
 
 class _Walker:
     def __init__(self, max_total_bytes: int):
-        self.max_total_bytes = max_total_bytes
+        self.max_total_bytes = max(max_total_bytes, 0)
         self.used_bytes = 0
         self.truncated = False
         self.entries: list[dict] = []
@@ -257,12 +275,9 @@ class _Walker:
         self.malformed = 0
         self.scanned_files = 0
 
-    def _budget(self, size: int) -> int:
-        remaining = self.max_total_bytes - self.used_bytes
-        if size > remaining:
-            self.truncated = True
-            return max(remaining, 0)
-        return size
+    def _skip_for_budget(self, path: str) -> None:
+        self.truncated = True
+        self._ignore(path, "byte budget exhausted")
 
     def _note(self, path: str, size: int, kind: str) -> None:
         if len(self.entries) < MAX_ENTRIES:
@@ -277,7 +292,18 @@ class _Walker:
         basename = path.rsplit("/", 1)[-1].rsplit("!", 1)[-1]
         if basename in METADATA_BASENAMES and len(text) <= MAX_JSON_METADATA_BYTES:
             try:
-                self.metadata[path] = json.loads(text)
+                parsed = json.loads(text)
+                if isinstance(parsed, dict):
+                    self.metadata[path] = {
+                        field: parsed[field]
+                        for field in ("scenarioId", "triggerType")
+                        if isinstance(parsed.get(field), str)
+                    }
+                    steps = parsed.get("steps")
+                    if isinstance(steps, list) and all(
+                        isinstance(step, str) for step in steps
+                    ):
+                        self.metadata[path]["steps"] = steps
             except (json.JSONDecodeError, ValueError):
                 pass
         self.malformed += _parse_cru_lines(text, path, self.records)
@@ -285,6 +311,83 @@ class _Walker:
     def _scan_bytes(self, path: str, raw: bytes) -> None:
         self.used_bytes += len(raw)
         self._consume(path, raw.decode("utf-8", "replace"))
+
+    def _walk_gzip(self, zf: zipfile.ZipFile, info: zipfile.ZipInfo, path: str) -> None:
+        """Bound both gzip input read from the ZIP and its inflated output."""
+        remaining = self.max_total_bytes - self.used_bytes
+        if remaining <= info.file_size:
+            self._skip_for_budget(path)
+            return
+        output_limit = remaining - info.file_size
+        raw = bytearray()
+        consumed = 0
+        pending = b""
+        decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        member_finished = False
+        try:
+            with zf.open(info) as handle:
+                while True:
+                    if not pending:
+                        if consumed >= info.file_size:
+                            if not member_finished:
+                                raise EOFError("incomplete gzip member")
+                            break
+                        amount = min(READ_CHUNK_BYTES, info.file_size - consumed)
+                        try:
+                            pending = handle.read(amount)
+                        except (
+                            OSError,
+                            EOFError,
+                            RuntimeError,
+                            zipfile.BadZipFile,
+                            zlib.error,
+                        ):
+                            # Conservatively account for the requested bytes on a failed read.
+                            self.used_bytes += amount
+                            raise
+                        self.used_bytes += len(pending)
+                        consumed += len(pending)
+                        if not pending:
+                            if not member_finished:
+                                raise EOFError("incomplete gzip member")
+                            break
+                    if member_finished:
+                        # RFC gzip permits concatenated members and zero padding.
+                        pending = pending.lstrip(b"\x00")
+                        if not pending:
+                            continue
+                        decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                        member_finished = False
+                    budget = output_limit - len(raw)
+                    if budget <= 0:
+                        self.truncated = True
+                        self._ignore(path, "decompressed size capped")
+                        break
+                    chunk = decoder.decompress(
+                        pending, max_length=min(READ_CHUNK_BYTES, budget)
+                    )
+                    self.used_bytes += len(chunk)
+                    raw.extend(chunk)
+                    member_finished = decoder.eof
+                    pending = (
+                        decoder.unused_data
+                        if member_finished
+                        else decoder.unconsumed_tail
+                    )
+                    if len(raw) >= output_limit and (
+                        not member_finished
+                        or pending.lstrip(b"\x00")
+                        or consumed < info.file_size
+                    ):
+                        # If finishing would require further inflation, do not probe past the cap.
+                        self.truncated = True
+                        self._ignore(path, "decompressed size capped")
+                        break
+        except (OSError, EOFError, RuntimeError, zipfile.BadZipFile, zlib.error):
+            self._ignore(path, "unreadable gzip")
+            return
+        # The byte budget already includes all output; do not double count it.
+        self._consume(path, bytes(raw).decode("utf-8", "replace"))
 
     def walk_zip(self, zf: zipfile.ZipFile, prefix: str, depth: int) -> None:
         for info in zf.infolist():
@@ -311,55 +414,56 @@ class _Walker:
                     self._ignore(path, "nested archive depth limit")
                     self._note(path, info.file_size, "ignored")
                     continue
-                size = self._budget(info.file_size)
-                if size <= 0:
-                    self._ignore(path, "byte budget exhausted")
+                remaining = self.max_total_bytes - self.used_bytes
+                if remaining <= 0 or info.file_size > remaining:
+                    self._skip_for_budget(path)
                     continue
+                # Reserve the declared ZIP-member size even if it is corrupt.
+                self.used_bytes += info.file_size
                 try:
-                    raw = _read_limited(zf, info, size)
+                    raw = _read_limited(zf, info, info.file_size)
+                    if len(raw) != info.file_size:
+                        raise EOFError("incomplete nested archive")
                     nested = zipfile.ZipFile(io.BytesIO(raw))
-                except (zipfile.BadZipFile, OSError, EOFError, RuntimeError):
+                except (
+                    zipfile.BadZipFile,
+                    OSError,
+                    EOFError,
+                    RuntimeError,
+                    zlib.error,
+                ):
                     self._ignore(path, "unreadable nested archive")
                     continue
                 self._note(path, info.file_size, "nested_zip")
-                self.walk_zip(nested, path, depth + 1)
+                with nested:
+                    self.walk_zip(nested, path, depth + 1)
                 continue
             extension = "." + lower.rsplit(".", 1)[-1] if "." in basename else ""
             if lower.endswith(".gz"):
                 self._note(path, info.file_size, "gzip_log")
-                remaining = self.max_total_bytes - self.used_bytes
-                if remaining <= 0:
-                    self._ignore(path, "byte budget exhausted")
-                    continue
-                try:
-                    compressed = _read_limited(zf, info, info.file_size)
-                    with gzip.GzipFile(fileobj=io.BytesIO(compressed)) as gz:
-                        raw = gz.read(remaining + 1)
-                except (OSError, EOFError, RuntimeError, zipfile.BadZipFile):
-                    self._ignore(path, "unreadable gzip")
-                    continue
-                if len(raw) > remaining:
-                    raw = raw[:remaining]
-                    self.truncated = True
-                    self._ignore(path, "decompressed size capped")
-                self._scan_bytes(path, raw)
+                self._walk_gzip(zf, info, path)
+                continue
+            if re.search(r"\.log\.\d+$", lower):
+                self._ignore(path, "unsupported rotated log")
                 continue
             if extension and extension not in TEXT_EXTENSIONS:
                 self._note(path, info.file_size, "other")
                 continue
             self._note(path, info.file_size, "text")
-            size = self._budget(info.file_size)
-            if size <= 0:
-                self._ignore(path, "byte budget exhausted")
+            remaining = self.max_total_bytes - self.used_bytes
+            if remaining <= 0:
+                self._skip_for_budget(path)
                 continue
+            size = min(info.file_size, remaining)
             try:
-                raw = _read_limited(zf, info, size + 1)
-            except (zipfile.BadZipFile, OSError, RuntimeError):
+                raw = _read_limited(zf, info, size)
+            except (zipfile.BadZipFile, OSError, RuntimeError, zlib.error):
+                self.used_bytes += size
                 self._ignore(path, "unreadable entry")
                 continue
-            if len(raw) > size:
-                raw = raw[:size]
+            if info.file_size > size:
                 self.truncated = True
+                self._ignore(path, "byte budget capped")
             self._scan_bytes(path, raw)
 
 
@@ -369,6 +473,7 @@ def _step_of(path: str) -> str:
 
 
 def _sort_desc(values: list[dict], field: str) -> list[dict]:
+    values = [item for item in values if item.get(field) is not None]
     return sorted(
         values,
         key=lambda item: (item.get(field) is not None, item.get(field) or 0),
@@ -393,12 +498,16 @@ def _merge_process(summary: dict, process: dict) -> None:
     if process.get("command") and "commands" in summary:
         if process["command"] not in summary["commands"]:
             summary["commands"].append(process["command"])
-    if process.get("cpu_total_ms") is not None:
+    if process.get("cpu_total_ms") is None:
+        summary["_cpu_complete"] = False
+    elif summary["_cpu_complete"]:
         summary["cpu_total_ms"] += process["cpu_total_ms"]
     if process.get("peak_rss_mb") is not None:
         summary["peak_rss_mb"] = max(
             summary["peak_rss_mb"] or 0, process["peak_rss_mb"]
         )
+    if process.get("duration_ms") is None:
+        summary["_span_complete"] = False
     start = process.get("start_time_ms")
     if start is not None:
         current = summary["start_time_ms"]
@@ -411,13 +520,21 @@ def _merge_process(summary: dict, process: dict) -> None:
 
 def _span_ms(summary: dict) -> float | None:
     start, end = summary["start_time_ms"], summary["end_time_ms"]
-    if start is None or end is None or end < start:
+    if not summary["_span_complete"] or start is None or end is None or end < start:
         return None
     return end - start
 
 
+def _finalize_summary(summary: dict) -> None:
+    if not summary.pop("_cpu_complete"):
+        summary["cpu_total_ms"] = None
+    summary.pop("_span_complete")
+
+
 def build_report(
-    archive_path: str, max_total_bytes: int = DEFAULT_MAX_TOTAL_BYTES
+    archive_path: str,
+    max_total_bytes: int = DEFAULT_MAX_TOTAL_BYTES,
+    top: int = 10,
 ) -> dict:
     archive_bytes = os.path.getsize(archive_path)
     walker = _Walker(max_total_bytes)
@@ -465,6 +582,8 @@ def build_report(
                 "commands": [],
                 "is_python": False,
                 "cpu_total_ms": 0.0,
+                "_cpu_complete": True,
+                "_span_complete": True,
                 "peak_rss_mb": None,
                 "start_time_ms": None,
                 "end_time_ms": None,
@@ -476,6 +595,7 @@ def build_report(
             entry["steps"].append(process["step"])
     for entry in activities.values():
         entry["duration_ms"] = _span_ms(entry)
+        _finalize_summary(entry)
     activity_list = list(activities.values())
 
     steps: dict[str, dict] = {}
@@ -487,6 +607,8 @@ def build_report(
                 "processes": 0,
                 "python_processes": 0,
                 "cpu_total_ms": 0.0,
+                "_cpu_complete": True,
+                "_span_complete": True,
                 "peak_rss_mb": None,
                 "start_time_ms": None,
                 "end_time_ms": None,
@@ -496,6 +618,7 @@ def build_report(
         _merge_process(summary, process)
     for summary in steps.values():
         summary["span_ms"] = _span_ms(summary)
+        _finalize_summary(summary)
 
     by_rss = _sort_desc(activity_list, "peak_rss_mb")
     by_cpu = _sort_desc(activity_list, "cpu_total_ms")
@@ -508,6 +631,7 @@ def build_report(
             "bytes": archive_bytes,
             "scanned_files": walker.scanned_files,
             "process_records": len(processes),
+            "scanned_bytes": walker.used_bytes,
             "truncated": walker.truncated,
             "malformed_cru_lines": walker.malformed,
         },
@@ -518,17 +642,17 @@ def build_report(
         "activities": activity_list,
         "processes": processes,
         "rankings": {
-            "peak_rss_mb": [entry["label"] for entry in by_rss],
-            "cpu_total_ms": [entry["label"] for entry in by_cpu],
-            "duration_ms": [entry["label"] for entry in by_duration],
+            "peak_rss_mb": [entry["label"] for entry in by_rss[:top]],
+            "cpu_total_ms": [entry["label"] for entry in by_cpu[:top]],
+            "duration_ms": [entry["label"] for entry in by_duration[:top]],
             "python_peak_rss_mb": [
-                entry["label"] for entry in _sort_desc(python, "peak_rss_mb")
+                entry["label"] for entry in _sort_desc(python, "peak_rss_mb")[:top]
             ],
             "python_cpu_total_ms": [
-                entry["label"] for entry in _sort_desc(python, "cpu_total_ms")
+                entry["label"] for entry in _sort_desc(python, "cpu_total_ms")[:top]
             ],
             "python_duration_ms": [
-                entry["label"] for entry in _sort_desc(python, "duration_ms")
+                entry["label"] for entry in _sort_desc(python, "duration_ms")[:top]
             ],
         },
     }
@@ -561,7 +685,7 @@ def render_text(report: dict, top: int) -> str:
     meta = report["archive"]
     lines = [
         f"# Scenario diagnostics: {meta['path']}",
-        f"archive_bytes={meta['bytes']} scanned_files={meta['scanned_files']} "
+        f"archive_bytes={meta['bytes']} scanned_bytes={meta['scanned_bytes']} scanned_files={meta['scanned_files']} "
         f"process_records={meta['process_records']} truncated={meta['truncated']} "
         f"malformed_cru_lines={meta['malformed_cru_lines']}",
         "",
@@ -629,7 +753,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.max_bytes < 1:
         parser.error("--max-bytes must be at least 1")
     try:
-        report = build_report(args.archive, args.max_bytes)
+        report = build_report(args.archive, args.max_bytes, args.top)
     except FileNotFoundError:
         parser.error(f"archive not found: {args.archive}")
     except zipfile.BadZipFile:

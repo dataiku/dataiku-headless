@@ -370,3 +370,266 @@ def test_cli_rejects_missing_and_non_zip_files(tmp_path):
     )
     assert bad.returncode != 0
     assert "not a readable zip archive" in bad.stderr
+
+
+def test_duration_ranking_excludes_records_without_completion_time(tmp_path):
+    helper = _load_helper()
+    archive = tmp_path / "durationless.zip"
+    no_end = _log_record(
+        "no-end", "J1", "A1", "high_ram", 100, 100, peak_rss=999, cpu_ms=9
+    )
+    no_end.pop("endTime")
+    complete = _log_record(
+        "complete", "J2", "A2", "complete", 100, 200, peak_rss=1, cpu_ms=1
+    )
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr(
+            "step/output.log",
+            "Reporting completion of CRU:"
+            + json.dumps(no_end)
+            + "\nReporting completion of CRU:"
+            + json.dumps(complete),
+        )
+
+    report = helper.build_report(str(archive))
+
+    assert report["rankings"]["duration_ms"] == ["J2 / A2"]
+    assert report["rankings"]["python_duration_ms"] == ["J2 / A2"]
+
+
+def test_documented_cpu_fields_and_missing_cpu_remain_unknown(tmp_path):
+    helper = _load_helper()
+    documented = _log_record(
+        "documented", "J1", "A1", "documented", 1, 2, peak_rss=1, cpu_ms=0
+    )
+    documented["localProcess"] = {
+        "pid": 1,
+        "commandName": "python",
+        "userTimeMS": 4260,
+        "systemTimeMS": 720,
+    }
+    unknown = _log_record(
+        "unknown", "J1", "A1", "documented", 3, 4, peak_rss=1, cpu_ms=0
+    )
+    unknown["localProcess"].pop("cpuTotalMS")
+    archive = tmp_path / "cpu.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr(
+            "step/output.log",
+            "\n".join(
+                "Reporting completion of CRU:" + json.dumps(record)
+                for record in (documented, unknown)
+            ),
+        )
+
+    report = helper.build_report(str(archive))
+
+    processes = {
+        item["activity_id"] + str(item["start_time_ms"]): item
+        for item in report["processes"]
+    }
+    assert processes["A11"]["cpu_total_ms"] == 4980
+    assert processes["A13"]["cpu_total_ms"] is None
+    assert report["activities"][0]["cpu_total_ms"] is None
+    assert report["steps"][0]["cpu_total_ms"] is None
+    assert report["rankings"]["cpu_total_ms"] == []
+
+
+def test_damaged_gzip_does_not_stop_other_logs(tmp_path):
+    helper = _load_helper()
+    archive = tmp_path / "damaged-gzip.zip"
+    valid = "Reporting completion of CRU:" + json.dumps(
+        _log_record("valid", "J1", "A1", "kept", 1, 2, peak_rss=1, cpu_ms=1)
+    )
+    with zipfile.ZipFile(archive, "w") as zf:
+        corrupt = bytearray(gzip.compress(b"synthetic" * 50, mtime=0))
+        corrupt[10] = 0xFF  # valid gzip header, invalid compressed deflate block
+        zf.writestr("step/bad.log.gz", bytes(corrupt))
+        _add_gzip(zf, "step/good.log.gz", valid)
+
+    report = helper.build_report(str(archive))
+
+    assert report["archive"]["process_records"] == 1
+    assert {
+        item["path"]
+        for item in report["ignored"]
+        if item["reason"] == "unreadable gzip"
+    } == {"step/bad.log.gz"}
+
+
+def test_step_scoped_duplicate_wins_regardless_of_archive_order(tmp_path):
+    helper = _load_helper()
+    record = "Reporting completion of CRU:" + json.dumps(
+        _log_record("duplicate", "J1", "A1", "recipe", 1, 2, peak_rss=1, cpu_ms=1)
+    )
+    for name, paths in {
+        "root-first.zip": ("root.log", "step1/output.log"),
+        "step-first.zip": ("step1/output.log", "root.log"),
+    }.items():
+        archive = tmp_path / name
+        with zipfile.ZipFile(archive, "w") as zf:
+            for path in paths:
+                zf.writestr(path, record)
+        report = helper.build_report(str(archive))
+        assert report["processes"][0]["step"] == "step1"
+        assert report["processes"][0]["source"] == "step1/output.log"
+
+
+def test_byte_budget_streams_all_entry_types_and_marks_skipped_rotated_logs(tmp_path):
+    helper = _load_helper()
+    archive = tmp_path / "budget.zip"
+    first = b"first complete log"
+    second = b"rotated complete log"
+    with zipfile.ZipFile(archive, "w") as zf:
+        _add_gzip(zf, "step/output.log.gz", first.decode())
+        _add_gzip(zf, "step/output.log.1.gz", second.decode())
+
+    with zipfile.ZipFile(archive) as zf:
+        first_input = zf.getinfo("step/output.log.gz").file_size
+    exact_budget = first_input + len(first)
+    exact = helper.build_report(str(archive), max_total_bytes=exact_budget)
+    zero = helper.build_report(str(archive), max_total_bytes=0)
+
+    assert exact["archive"]["scanned_bytes"] == exact_budget
+    assert exact["archive"]["truncated"] is True
+    assert {item["path"] for item in exact["ignored"]} >= {"step/output.log.1.gz"}
+    assert zero["archive"]["scanned_bytes"] == 0
+    assert zero["archive"]["truncated"] is True
+    assert zero["archive"]["scanned_files"] == 0
+
+
+def test_json_cli_limits_every_ranking_and_allowlists_run_metadata(tmp_path):
+    archive = tmp_path / "cli.json.zip"
+    records = [
+        _log_record(
+            f"r{index}",
+            f"J{index}",
+            f"A{index}",
+            f"recipe{index}",
+            index,
+            index + 1,
+            peak_rss=index,
+            cpu_ms=index,
+        )
+        for index in range(1, 4)
+    ]
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr(
+            "run.json",
+            json.dumps(
+                {
+                    "scenarioId": "SCEN",
+                    "triggerType": "manual",
+                    "steps": ["one", "two"],
+                    "secret": "must-not-appear",
+                }
+            ),
+        )
+        zf.writestr(
+            "step/output.log",
+            "\n".join(
+                "Reporting completion of CRU:" + json.dumps(record)
+                for record in records
+            ),
+        )
+
+    run = subprocess.run(
+        [sys.executable, str(SCRIPT), str(archive), "--json", "--top", "1"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    report = json.loads(run.stdout)
+
+    assert report["metadata"] == {
+        "run.json": {
+            "scenarioId": "SCEN",
+            "triggerType": "manual",
+            "steps": ["one", "two"],
+        }
+    }
+    assert "must-not-appear" not in run.stdout
+    assert all(len(ranking) <= 1 for ranking in report["rankings"].values())
+
+
+def test_single_gzip_member_over_budget_is_reported_as_truncated(tmp_path):
+    helper = _load_helper()
+    archive = tmp_path / "gzip-limit.zip"
+    payload = b"synthetic " * 2048
+    compressed = gzip.compress(payload, mtime=0)
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("step/output.log.gz", compressed)
+    budget = len(compressed) + 32
+    report = helper.build_report(str(archive), max_total_bytes=budget)
+    assert report["archive"]["truncated"] is True
+    assert 0 < report["archive"]["scanned_bytes"] <= budget
+    assert {item["path"] for item in report["ignored"]} == {"step/output.log.gz"}
+
+
+def test_gzip_concatenated_members_are_bounded(tmp_path):
+    helper = _load_helper()
+    archive = tmp_path / "multi-gzip.zip"
+    first = (
+        "Reporting completion of CRU:"
+        + json.dumps(_log_record("one", "J1", "A1", "one", 1, 2, peak_rss=1, cpu_ms=1))
+        + "\n"
+    ).encode()
+    second = (
+        "Reporting completion of CRU:"
+        + json.dumps(_log_record("two", "J2", "A2", "two", 3, 5, peak_rss=2, cpu_ms=2))
+        + "\n"
+    ).encode()
+    compressed = gzip.compress(first, mtime=0) + gzip.compress(second, mtime=0)
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("step/multi.log.gz", compressed)
+        zf.writestr("step/output.log.1", "rotated")
+    exact = len(compressed) + len(first) + len(second)
+    report = helper.build_report(str(archive), max_total_bytes=exact)
+    assert report["archive"]["process_records"] == 2
+    assert report["archive"]["scanned_bytes"] == exact
+    assert report["archive"]["truncated"] is False
+    assert {item["path"] for item in report["ignored"]} == {"step/output.log.1"}
+
+
+def test_partial_cpu_and_duration_do_not_claim_complete_totals(tmp_path):
+    helper = _load_helper()
+    complete = _log_record(
+        "complete", "J1", "A1", "recipe", 100, 200, peak_rss=2, cpu_ms=3
+    )
+    partial = _log_record("partial", "J1", "A1", "recipe", 50, 50, peak_rss=1, cpu_ms=0)
+    partial.pop("endTime")
+    partial["localProcess"].pop("cpuTotalMS")
+    partial["localProcess"]["userTimeMS"] = 25
+    archive = tmp_path / "partial.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr(
+            "step/output.log",
+            "\n".join(
+                "Reporting completion of CRU:" + json.dumps(record)
+                for record in (complete, partial)
+            ),
+        )
+    report = helper.build_report(str(archive))
+    assert report["activities"][0]["cpu_total_ms"] is None
+    assert report["activities"][0]["duration_ms"] is None
+    assert report["steps"][0]["span_ms"] is None
+    assert report["rankings"]["duration_ms"] == []
+
+
+def test_nested_metadata_not_echoed(tmp_path):
+    helper = _load_helper()
+    archive = tmp_path / "metadata.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr(
+            "run.json",
+            json.dumps(
+                {
+                    "scenarioId": "S",
+                    "triggerType": {"secret": "must-not-appear"},
+                    "steps": [{"name": "step", "secret": "must-not-appear"}],
+                }
+            ),
+        )
+    report = helper.build_report(str(archive))
+    assert report["metadata"] == {"run.json": {"scenarioId": "S"}}
+    assert "must-not-appear" not in json.dumps(report)

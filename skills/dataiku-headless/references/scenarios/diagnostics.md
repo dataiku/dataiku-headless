@@ -22,14 +22,14 @@ Run `./helpers/scenario_diagnostics.py` against the archive instead of unzipping
 python3 <path-to-this-guide>/helpers/scenario_diagnostics.py DIAGNOSTICS.zip --json
 ```
 
-`--json` prints the full structured report. Without it, a text report shows the same rankings and `--top N` limits each table. `--max-bytes` caps total decompressed bytes read; `truncated: true` means the cap stopped scanning before the archive ended.
+`--json` prints the structured report. `--top N` limits every ranking in JSON and every ranking table in text. `--max-bytes` caps bytes read from nested archives, text entries, and decompressed gzip logs; `truncated: true` means the cap stopped scanning before the archive ended.
 
 ## Reading the report
 
 | Field | Meaning |
 | --- | --- |
 | `archive` | Scanned file count, unique CRU process records, byte-budget and malformed-line flags. |
-| `metadata` | Parsed `run.json` or `run-summary.json`: scenario id, trigger type, step order. |
+| `metadata` | Only string `scenarioId` and `triggerType`, plus `steps` when it is a list of strings, from `run.json` or `run-summary.json`; no other metadata is emitted. |
 | `entries`, `ignored` | Archive contents and why entries were skipped. |
 | `steps` | Per step folder: process counts, `peak_rss_mb`, `cpu_total_ms`, and `span_ms` from earliest start to latest end of its CRU processes. |
 | `activities` | Processes grouped by job, activity, recipe, and CRU kind, with summed CPU time, peak RAM, and start-to-end duration. |
@@ -37,8 +37,8 @@ python3 <path-to-this-guide>/helpers/scenario_diagnostics.py DIAGNOSTICS.zip --j
 | `rankings` | Activity labels ordered by peak RAM, CPU time, and duration, plus the same three restricted to Python recipes. |
 
 - `peak_rss_mb` comes from `localProcess.vmRSSPeakMB`, falling back to `vmHWMMB` then `vmRSSMB`; `peak_rss_field` names the field used.
-- `cpu_total_ms` is `cpuTotalMS`, falling back to user plus system CPU time when only those are present. Compare it with `duration_ms`: CPU time close to wall duration indicates a CPU-bound process.
-- `duration_ms` is CRU `endTime - startTime` and is absent when the record carries no end time.
+- `cpu_total_ms` is `cpuTotalMS`, falling back to documented `userTimeMS + systemTimeMS` (or the legacy `cpuUserTimeMS + cpuSystemTimeMS`). A missing process CPU value makes its activity and step CPU total unknown rather than zero.
+- `duration_ms` is CRU `endTime - startTime` and is absent when the record carries no end time. Unknown CPU, RAM, or duration values are omitted from that metric's rankings rather than assigned an arbitrary rank. If any process is missing a start or end time, the aggregate duration or span is unknown.
 - `recipe_name`, `recipe_type`, `activity_id`, and `job_id` attribute cost to a Flow object.
 - `command` separates Python interpreters from Java and other processes.
 
@@ -62,3 +62,12 @@ python3 <path-to-this-guide>/helpers/scenario_diagnostics.py DIAGNOSTICS.zip --j
 - Scenario execution and history: `../scenarios.md`
 - Job status, waits, and logs: `../jobs.md`
 - Recipe inspection and changes: `../recipes.md`, `../cobuild.md`
+
+### Read limits
+
+The archive byte budget accounts for decompressed ZIP member bytes and, for gzip
+members inside the ZIP, the additional inflated bytes. Nested archives count
+towards the same budget. A gzip entry that cannot fit its compressed representation
+plus at least one output byte is skipped; a stream reaching the limit before a
+verified end is marked truncated. Corrupt members are reported in `ignored`.
+Numbered uncompressed rotated `.log.N` entries are explicitly marked ignored.
