@@ -56,13 +56,14 @@ TEXT_EXTENSIONS = {
     ".truncated",
 }
 METADATA_BASENAMES = {"run.json", "run-summary.json"}
-CRU_PROCESS_KEYS = (
-    "localProcess",
-    "singleK8SJob",
-    "sparkK8SJob",
-    "sqlConnection",
-    "sqlQuery",
-)
+# Canonical kind names: https://doc.dataiku.com/dss/latest/operations/compute-resource-usage-reporting.html
+CRU_PROCESS_KINDS = {
+    "localProcess": "LOCAL_PROCESS",
+    "singleK8SJob": "SINGLE_K8S_JOB",
+    "sparkK8SJob": "SPARK_K8S_JOB",
+    "sqlConnection": "SQL_CONNECTION",
+    "sqlQuery": "SQL_QUERY",
+}
 
 
 def _read_limited(zf: zipfile.ZipFile, info: zipfile.ZipInfo, limit: int) -> bytes:
@@ -117,7 +118,7 @@ def _cru_payload(obj: dict, line: str) -> dict | None:
         return payload if isinstance(payload, dict) else None
     if not isinstance(obj.get("context"), dict):
         return None
-    if not any(key in obj for key in CRU_PROCESS_KEYS):
+    if not any(key in obj for key in CRU_PROCESS_KINDS):
         return None
     # Log-file lines carry the event in prose; only count completion reports.
     if "completion of cru" in line.lower() or obj.get("endTime") is not None:
@@ -155,42 +156,36 @@ def _peak_rss(detail: dict | None) -> tuple[float | None, str | None]:
     return None, None
 
 
+def _duration_ms(start: float | None, end: float | None) -> float | None:
+    return (
+        end - start if start is not None and end is not None and end >= start else None
+    )
+
+
+def _is_python(command: str, recipe_type: str) -> bool:
+    return (
+        "python" in command.lower().rsplit("/", 1)[-1]
+        or recipe_type.lower() == "python"
+    )
+
+
 def _build_record(payload: dict, source: str) -> tuple[str, dict]:
     payload = _normalize_keys(payload)
     context = payload.get("context") if isinstance(payload.get("context"), dict) else {}
     kind = _clean_str(payload.get("type")).upper()
     detail: dict | None = None
-    if not kind:
-        for key in CRU_PROCESS_KEYS:
-            if isinstance(payload.get(key), dict):
-                kind = key.upper()
-                detail = payload[key]
-                break
-    else:
-        for key in CRU_PROCESS_KEYS:
-            if isinstance(payload.get(key), dict):
-                detail = payload[key]
-                break
-    if kind == "LOCAL_PROCESS" and detail is None:
-        detail = (
-            payload.get("localProcess")
-            if isinstance(payload.get("localProcess"), dict)
-            else None
-        )
+    for key, canonical_kind in CRU_PROCESS_KINDS.items():
+        if isinstance(payload.get(key), dict):
+            detail = payload[key]
+            kind = kind or canonical_kind
+            break
 
     start = payload.get("startTime") if _is_number(payload.get("startTime")) else None
     end = payload.get("endTime") if _is_number(payload.get("endTime")) else None
-    duration = (
-        end - start if start is not None and end is not None and end >= start else None
-    )
     peak_rss, peak_field = _peak_rss(detail)
 
     command = _clean_str(detail.get("commandName")) if isinstance(detail, dict) else ""
     recipe_type = _clean_str(context.get("recipeType"))
-    is_python = (
-        "python" in command.lower().rsplit("/", 1)[-1]
-        or recipe_type.lower() == "python"
-    )
 
     record = {
         "source": source,
@@ -209,11 +204,11 @@ def _build_record(payload: dict, source: str) -> tuple[str, dict]:
         else None,
         "start_time_ms": start,
         "end_time_ms": end,
-        "duration_ms": duration,
+        "duration_ms": _duration_ms(start, end),
         "cpu_total_ms": _cpu_total_ms(detail),
         "peak_rss_mb": peak_rss,
         "peak_rss_field": peak_field,
-        "is_python": is_python,
+        "is_python": _is_python(command, recipe_type),
     }
     record_id = _clean_str(payload.get("id"))
     if not record_id:
@@ -228,6 +223,26 @@ def _build_record(payload: dict, source: str) -> tuple[str, dict]:
             )
         )
     return record_id, record
+
+
+def _merge_duplicate(previous: dict, record: dict) -> dict:
+    """Keep step provenance, supplementing missing values from the same CRU."""
+    preferred, fallback = previous, record
+    if (
+        _step_of(record["source"]) != "(root)"
+        and _step_of(previous["source"]) == "(root)"
+    ):
+        preferred, fallback = record, previous
+    merged = {
+        key: value if value is not None else fallback[key]
+        for key, value in preferred.items()
+    }
+    # Duration and classification derive from the chosen component fields.
+    merged["duration_ms"] = _duration_ms(merged["start_time_ms"], merged["end_time_ms"])
+    merged["is_python"] = _is_python(
+        merged["command"] or "", merged["recipe_type"] or ""
+    )
+    return merged
 
 
 def _parse_cru_lines(text: str, source: str, records: dict[str, dict]) -> int:
@@ -256,10 +271,9 @@ def _parse_cru_lines(text: str, source: str, records: dict[str, dict]) -> int:
             continue
         record_id, record = _build_record(payload, source)
         previous = records.get(record_id)
-        if previous is None or (
-            _step_of(source) != "(root)" and _step_of(previous["source"]) == "(root)"
-        ):
-            records[record_id] = record
+        records[record_id] = (
+            record if previous is None else _merge_duplicate(previous, record)
+        )
     return malformed
 
 

@@ -633,3 +633,129 @@ def test_nested_metadata_not_echoed(tmp_path):
     report = helper.build_report(str(archive))
     assert report["metadata"] == {"run.json": {"scenarioId": "S"}}
     assert "must-not-appear" not in json.dumps(report)
+
+
+def test_implicit_and_explicit_cru_kinds_share_activity_rankings(tmp_path):
+    helper = _load_helper()
+    archive = tmp_path / "mixed-kinds.zip"
+    typed = _log_record("typed", "J1", "A1", "recipe", 1, 2, peak_rss=2, cpu_ms=60)
+    inferred = _log_record(
+        "inferred", "J1", "A1", "recipe", 3, 5, peak_rss=3, cpu_ms=60
+    )
+    inferred.pop("type")
+    other = _log_record("other", "J2", "A2", "other", 1, 4, peak_rss=1, cpu_ms=100)
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr(
+            "step/output.log",
+            "\n".join(
+                "Reporting completion of CRU:" + json.dumps(record)
+                for record in (typed, inferred, other)
+            ),
+        )
+
+    report = helper.build_report(str(archive))
+
+    assert len(report["activities"]) == 2
+    assert {process["kind"] for process in report["processes"]} == {"LOCAL_PROCESS"}
+    activities = {item["label"]: item for item in report["activities"]}
+    assert activities["J1 / A1"]["processes"] == 2
+    assert activities["J1 / A1"]["cpu_total_ms"] == 120
+    assert report["rankings"]["cpu_total_ms"] == ["J1 / A1", "J2 / A2"]
+
+
+def test_all_documented_inferred_cru_kinds_match_explicit_type(tmp_path):
+    helper = _load_helper()
+    archive = tmp_path / "all-kinds.zip"
+    records = []
+    for key, kind in (
+        ("localProcess", "LOCAL_PROCESS"),
+        ("singleK8SJob", "SINGLE_K8S_JOB"),
+        ("sparkK8SJob", "SPARK_K8S_JOB"),
+        ("sqlConnection", "SQL_CONNECTION"),
+        ("sqlQuery", "SQL_QUERY"),
+    ):
+        typed = _log_record(
+            f"{key}-typed", "J1", "A1", "recipe", 1, 2, peak_rss=1, cpu_ms=1
+        )
+        typed[key] = typed.pop("localProcess")
+        typed["type"] = kind
+        inferred = dict(typed, id=f"{key}-inferred")
+        inferred.pop("type")
+        records += [typed, inferred]
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr(
+            "step/output.log",
+            "\n".join(
+                "Reporting completion of CRU:" + json.dumps(record)
+                for record in records
+            ),
+        )
+
+    report = helper.build_report(str(archive))
+
+    assert {item["kind"] for item in report["activities"]} == {
+        "LOCAL_PROCESS",
+        "SINGLE_K8S_JOB",
+        "SPARK_K8S_JOB",
+        "SQL_CONNECTION",
+        "SQL_QUERY",
+    }
+    assert all(item["processes"] == 2 for item in report["activities"])
+
+
+def test_duplicate_metrics_survive_step_preference_in_both_orders(tmp_path):
+    helper = _load_helper()
+    root = _log_record("same", "J1", "A1", "recipe", 10, 70, peak_rss=10, cpu_ms=60)
+    step = _log_record("same", "J1", "A1", "recipe", 10, 70, peak_rss=0, cpu_ms=0)
+    step.pop("endTime")
+    step["localProcess"].pop("cpuTotalMS")
+    step["localProcess"].pop("vmRSSPeakMB")
+    for name, entries in (
+        ("root-first", [("root.log", root), ("step1/output.log", step)]),
+        ("step-first", [("step1/output.log", step), ("root.log", root)]),
+    ):
+        archive = tmp_path / f"{name}.zip"
+        with zipfile.ZipFile(archive, "w") as zf:
+            for path, record in entries:
+                zf.writestr(path, "Reporting completion of CRU:" + json.dumps(record))
+        report = helper.build_report(str(archive))
+        assert report["archive"]["process_records"] == 1
+        (process,) = report["processes"]
+        assert process["step"] == "step1"
+        assert process["source"] == "step1/output.log"
+        assert process["cpu_total_ms"] == 60
+        assert process["end_time_ms"] == 70
+        assert process["duration_ms"] == 60
+        assert process["peak_rss_mb"] == 10
+        assert process["peak_rss_field"] == "vmRSSPeakMB"
+        assert report["activities"][0]["cpu_total_ms"] == 60
+        assert report["activities"][0]["duration_ms"] == 60
+        assert report["steps"][0]["cpu_total_ms"] == 60
+        assert report["steps"][0]["span_ms"] == 60
+        assert report["rankings"]["cpu_total_ms"] == ["J1 / A1"]
+        assert report["rankings"]["duration_ms"] == ["J1 / A1"]
+
+
+def test_duplicate_merge_keeps_step_values_including_zero(tmp_path):
+    helper = _load_helper()
+    root = _log_record("same", "J1", "A1", "recipe", 10, 70, peak_rss=10, cpu_ms=60)
+    step = _log_record("same", "J1", "A1", "recipe", 10, 70, peak_rss=0, cpu_ms=0)
+    step.pop("startTime")
+    for name, entries in (
+        ("root-first", [("root.log", root), ("step1/output.log", step)]),
+        ("step-first", [("step1/output.log", step), ("root.log", root)]),
+    ):
+        archive = tmp_path / f"{name}.zip"
+        with zipfile.ZipFile(archive, "w") as zf:
+            for path, record in entries:
+                zf.writestr(path, "Reporting completion of CRU:" + json.dumps(record))
+        report = helper.build_report(str(archive))
+        (process,) = report["processes"]
+        assert process["source"] == "step1/output.log"
+        assert process["cpu_total_ms"] == 0
+        assert process["peak_rss_mb"] == 0
+        assert process["start_time_ms"] == 10
+        assert process["duration_ms"] == 60
+        assert report["steps"][0]["processes"] == 1
+        assert report["steps"][0]["span_ms"] == 60
+        assert report["steps"][0]["cpu_total_ms"] == 0

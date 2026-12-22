@@ -16,7 +16,7 @@ Run `./helpers/scenario_diagnostics.py` against the archive instead of unzipping
 - skips `localconfig.zip` copies of instance and project configuration
 - decompresses `*.gz` logs and opens nested `.zip` archives (for example a job diagnosis inside a step folder)
 - parses CRU completion records from both shapes found in logs: `Reporting completion of CRU:{...}` lines and `{"msgType": "compute-resource-usage-complete", ...}` messages
-- skips CRU start/update records, malformed lines, and duplicate records repeated across log files
+- skips CRU start/update records and malformed lines; merges duplicate completion records without double-counting, favouring step-scoped provenance and retaining known values from other copies
 
 ```bash
 python3 <path-to-this-guide>/helpers/scenario_diagnostics.py DIAGNOSTICS.zip --json
@@ -32,8 +32,8 @@ python3 <path-to-this-guide>/helpers/scenario_diagnostics.py DIAGNOSTICS.zip --j
 | `metadata` | Only string `scenarioId` and `triggerType`, plus `steps` when it is a list of strings, from `run.json` or `run-summary.json`; no other metadata is emitted. |
 | `entries`, `ignored` | Archive contents and why entries were skipped. |
 | `steps` | Per step folder: process counts, `peak_rss_mb`, `cpu_total_ms`, and `span_ms` from earliest start to latest end of its CRU processes. |
-| `activities` | Processes grouped by job, activity, recipe, and CRU kind, with summed CPU time, peak RAM, and start-to-end duration. |
-| `processes` | One record per unique CRU process, with its source log path. |
+| `activities` | Processes grouped by job, activity, recipe, and canonical CRU kind (explicit or inferred), with summed CPU time, peak RAM, and start-to-end duration. |
+| `processes` | One record per unique CRU process, with its preferred source log path (values may also come from duplicate copies). |
 | `rankings` | Activity labels ordered by peak RAM, CPU time, and duration, plus the same three restricted to Python recipes. |
 
 - `peak_rss_mb` comes from `localProcess.vmRSSPeakMB`, falling back to `vmHWMMB` then `vmRSSMB`; `peak_rss_field` names the field used.
