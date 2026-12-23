@@ -759,3 +759,124 @@ def test_duplicate_merge_keeps_step_values_including_zero(tmp_path):
         assert report["steps"][0]["processes"] == 1
         assert report["steps"][0]["span_ms"] == 60
         assert report["steps"][0]["cpu_total_ms"] == 0
+
+
+def test_start_update_placeholders_do_not_mask_real_completion(tmp_path):
+    helper = _load_helper()
+    archive = tmp_path / "events.zip"
+    start = _log_record("same", "J1", "A1", "recipe", 10, 0, peak_rss=0, cpu_ms=0)
+    done = _log_record("same", "J1", "A1", "recipe", 10, 70, peak_rss=512, cpu_ms=60)
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr(
+            "step/output.log",
+            "\n".join(
+                prefix + json.dumps(record)
+                for prefix, record in (
+                    ("Reporting start of CRU:", start),
+                    ("Reporting update of CRU:", start),
+                    ("Reporting completion of CRU:", done),
+                )
+            ),
+        )
+    report = helper.build_report(str(archive))
+    (process,) = report["processes"]
+    assert process["cpu_total_ms"] == 60
+    assert process["peak_rss_mb"] == 512
+    assert process["duration_ms"] == 60
+
+
+def test_measured_subtotal_and_child_cpu_with_unknown_other_kind(tmp_path):
+    helper = _load_helper()
+    archive = tmp_path / "mixed.zip"
+    local = _log_record("one", "J1", "A1", "recipe", 10, 70, peak_rss=2, cpu_ms=0)
+    local["localProcess"] = {
+        "cpuUserTimeMS": 10850,
+        "cpuSystemTimeMS": 700,
+        "cpuChildrenUserTimeMS": 4210,
+        "cpuChildrenSystemTimeMS": 3190,
+    }
+    local["context"]["authIdentifier"] = "private-user"
+    sql = dict(local, id="two", type="SQL_QUERY", sqlQuery={})
+    sql.pop("localProcess")
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr(
+            "step/output.log",
+            "\n".join(
+                "Reporting completion of CRU:" + json.dumps(r) for r in (local, sql)
+            ),
+        )
+    report = helper.build_report(str(archive))
+    (step,) = report["steps"]
+    assert step["cpu_total_ms"] is None
+    assert step["cpu_measured_ms"] == 18950
+    assert step["cpu_unmeasured_records"] == 1
+    assert "private-user" not in json.dumps(report)
+
+
+def test_compact_cli_bounds_rankings_and_preserves_metric_values(tmp_path):
+    archive = _write_fixture_archive(tmp_path / "diag.zip")
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            str(archive),
+            "--json",
+            "--compact",
+            "--top",
+            "1",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    report = json.loads(result.stdout)
+    assert "processes" not in report and "activities" not in report
+    assert report["archive"]["process_records"] == 4
+    assert report["rankings"]["peak_rss_mb"][0]["label"] == "J4 / A4"
+    assert report["rankings"]["peak_rss_mb"][0]["value"] == 8192
+    assert all(len(r) <= 1 for r in report["rankings"].values())
+
+
+def test_oversized_completion_is_reported(tmp_path, monkeypatch):
+    helper = _load_helper()
+    monkeypatch.setattr(helper, "MAX_LINE_CHARS", 500)
+    archive = tmp_path / "large.zip"
+    record = _log_record("large", "J1", "A1", "recipe", 1, 2, peak_rss=1, cpu_ms=1)
+    record["extra"] = "x" * 1000
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr(
+            "step/output.log", "Reporting completion of CRU:" + json.dumps(record)
+        )
+    report = helper.build_report(str(archive))
+    assert report["archive"]["oversized_cru_lines"] == 1
+    assert report["archive"]["process_records"] == 0
+
+
+def test_explicit_audit_start_update_are_not_completions():
+    helper = _load_helper()
+    record = _log_record("one", "J1", "A1", "recipe", 10, 70, peak_rss=2, cpu_ms=0)
+    for event_type in ("compute-resource-usage-start", "compute-resource-usage-update"):
+        event = dict(record, msgType=event_type)
+        assert helper._cru_payload(event, json.dumps(event)) is None
+    assert (
+        helper._cpu_total_ms(
+            {"userTimeMS": 10, "systemTimeMS": 2, "cuserTimeMS": 4, "csystemTimeMS": 1}
+        )
+        == 17
+    )
+    assert (
+        helper._cpu_total_ms(
+            {
+                "cpuTotalMS": 99,
+                "userTimeMS": 10,
+                "systemTimeMS": 2,
+                "cuserTimeMS": 4,
+                "csystemTimeMS": 1,
+            }
+        )
+        == 99
+    )
+    assert (
+        helper._cpu_total_ms({"userTimeMS": 10, "systemTimeMS": 2, "cuserTimeMS": 4})
+        is None
+    )

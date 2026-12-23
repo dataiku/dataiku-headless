@@ -16,19 +16,19 @@ Run `./helpers/scenario_diagnostics.py` against the archive instead of unzipping
 - skips `localconfig.zip` copies of instance and project configuration
 - decompresses `*.gz` logs and opens nested `.zip` archives (for example a job diagnosis inside a step folder)
 - parses CRU completion records from both shapes found in logs: `Reporting completion of CRU:{...}` lines and `{"msgType": "compute-resource-usage-complete", ...}` messages
-- skips CRU start/update records and malformed lines; merges duplicate completion records without double-counting, favouring step-scoped provenance and retaining known values from other copies
+- skips CRU start/update records and malformed lines; flags oversized CRU candidates; merges duplicate completion records without double-counting, favouring step-scoped provenance and retaining known values from other copies
 
 ```bash
 python3 <path-to-this-guide>/helpers/scenario_diagnostics.py DIAGNOSTICS.zip --json
 ```
 
-`--json` prints the structured report. `--top N` limits every ranking in JSON and every ranking table in text. `--max-bytes` caps bytes read from nested archives, text entries, and decompressed gzip logs; `truncated: true` means the cap stopped scanning before the archive ended.
+`--json` prints the full structured report. Add `--compact` for only the archive summary and top-ranking labels with metric values; omit it to inspect individual steps, activities and processes. `--top N` limits every ranking in JSON and every ranking table in text. `--max-bytes` caps bytes read from nested archives, text entries, and decompressed gzip logs; `truncated: true` means the cap stopped scanning before the archive ended.
 
 ## Reading the report
 
 | Field | Meaning |
 | --- | --- |
-| `archive` | Scanned file count, unique CRU process records, byte-budget and malformed-line flags. |
+| `archive` | Scanned file count, unique CRU process records, byte-budget, malformed-line and oversized CRU candidate counts. |
 | `metadata` | Only string `scenarioId` and `triggerType`, plus `steps` when it is a list of strings, from `run.json` or `run-summary.json`; no other metadata is emitted. |
 | `entries`, `ignored` | Archive contents and why entries were skipped. |
 | `steps` | Per step folder: process counts, `peak_rss_mb`, `cpu_total_ms`, and `span_ms` from earliest start to latest end of its CRU processes. |
@@ -37,14 +37,14 @@ python3 <path-to-this-guide>/helpers/scenario_diagnostics.py DIAGNOSTICS.zip --j
 | `rankings` | Activity labels ordered by peak RAM, CPU time, and duration, plus the same three restricted to Python recipes. |
 
 - `peak_rss_mb` comes from `localProcess.vmRSSPeakMB`, falling back to `vmHWMMB` then `vmRSSMB`; `peak_rss_field` names the field used.
-- `cpu_total_ms` is `cpuTotalMS`, falling back to documented `userTimeMS + systemTimeMS` (or the legacy `cpuUserTimeMS + cpuSystemTimeMS`). A missing process CPU value makes its activity and step CPU total unknown rather than zero.
+- `cpu_total_ms` is `cpuTotalMS`, falling back to documented `userTimeMS + systemTimeMS` (or the legacy `cpuUserTimeMS + cpuSystemTimeMS`). Both fallbacks add documented child user and system time when present. A missing process CPU value makes its activity and step CPU total unknown rather than zero; `cpu_measured_ms` is the subtotal of measured records (null if none), and `cpu_unmeasured_records` counts missing measurements. CPU rankings continue to exclude incomplete totals. Kubernetes consumption requires [cluster-level reporting](https://doc.dataiku.com/dss/latest/operations/compute-resource-usage-reporting.html).
 - `duration_ms` is CRU `endTime - startTime` and is absent when the record carries no end time. Unknown CPU, RAM, or duration values are omitted from that metric's rankings rather than assigned an arbitrary rank. If any process is missing a start or end time, the aggregate duration or span is unknown.
 - `recipe_name`, `recipe_type`, `activity_id`, and `job_id` attribute cost to a Flow object.
 - `command` separates Python interpreters from Java and other processes.
 
 ## Workflow
 
-1. Run the helper on the user's archive and read the Python rankings and step table first.
+1. Run the helper on the user's archive and read the Python rankings and step table first; use `--compact` only for concise ranking output.
 2. Report the worst Python activities with recipe name, job id, peak RAM, CPU time, and duration. Say which metric drives the ranking rather than treating one as overall.
 3. Inspect each hotspot recipe with `get_recipe_settings` (confirm its name with `list_recipes` when needed). When the cost is not visible in code, read the matching log file from the archive the user supplied.
 4. Tie each finding to an observable cost pattern: full-dataset reads where chunked reads fit, repeated reads inside loops, copying or concatenating DataFrames per iteration, row-wise `iterrows()`, Python UDFs applied to large data, or unbounded intermediate caches. State the metric each pattern explains.

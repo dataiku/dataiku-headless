@@ -116,6 +116,10 @@ def _cru_payload(obj: dict, line: str) -> dict | None:
     if msg_type == "compute-resource-usage-complete":
         payload = obj.get("computeResourceUsage")
         return payload if isinstance(payload, dict) else None
+    if msg_type in {"compute-resource-usage-start", "compute-resource-usage-update"}:
+        return None
+    if re.search(r"reporting (?:start|update) of cru\b", line.split("{", 1)[0], re.I):
+        return None
     if not isinstance(obj.get("context"), dict):
         return None
     if not any(key in obj for key in CRU_PROCESS_KINDS):
@@ -137,14 +141,25 @@ def _cpu_total_ms(detail: dict | None) -> float | None:
     total = _metric(detail, "cpuTotalMS")
     if total is not None:
         return total
-    for user_field, system_field in (
-        ("userTimeMS", "systemTimeMS"),
-        ("cpuUserTimeMS", "cpuSystemTimeMS"),
+    for user_field, system_field, child_user_field, child_system_field in (
+        ("userTimeMS", "systemTimeMS", "cuserTimeMS", "csystemTimeMS"),
+        (
+            "cpuUserTimeMS",
+            "cpuSystemTimeMS",
+            "cpuChildrenUserTimeMS",
+            "cpuChildrenSystemTimeMS",
+        ),
     ):
         user = _metric(detail, user_field)
         system = _metric(detail, system_field)
         if user is not None and system is not None:
-            return user + system
+            child_user = _metric(detail, child_user_field)
+            child_system = _metric(detail, child_system_field)
+            if child_user is None and child_system is None:
+                return user + system
+            if child_user is not None and child_system is not None:
+                return user + system + child_user + child_system
+            return None
     return None
 
 
@@ -197,7 +212,6 @@ def _build_record(payload: dict, source: str) -> tuple[str, dict]:
         "activity_type": _clean_str(context.get("activityType")) or None,
         "recipe_name": _clean_str(context.get("recipeName")) or None,
         "recipe_type": recipe_type or None,
-        "auth_identifier": _clean_str(context.get("authIdentifier")) or None,
         "command": command or None,
         "pid": detail.get("pid")
         if isinstance(detail, dict) and _is_number(detail.get("pid"))
@@ -245,11 +259,13 @@ def _merge_duplicate(previous: dict, record: dict) -> dict:
     return merged
 
 
-def _parse_cru_lines(text: str, source: str, records: dict[str, dict]) -> int:
-    """Parse completion records from one text blob; return malformed candidates."""
-    malformed = 0
+def _parse_cru_lines(
+    text: str, source: str, records: dict[str, dict]
+) -> tuple[int, int]:
+    """Parse completions; return counts of malformed and oversized candidates."""
+    malformed = oversized = 0
     for line in text.splitlines():
-        if len(line) > MAX_LINE_CHARS or "{" not in line:
+        if "{" not in line:
             continue
         lowered = line.lower()
         if (
@@ -257,6 +273,9 @@ def _parse_cru_lines(text: str, source: str, records: dict[str, dict]) -> int:
             and "compute-resource-usage" not in lowered
             and "computeresourceusage" not in lowered
         ):
+            continue
+        if len(line) > MAX_LINE_CHARS:
+            oversized += 1
             continue
         obj = _extract_json(line)
         if obj is None:
@@ -274,7 +293,7 @@ def _parse_cru_lines(text: str, source: str, records: dict[str, dict]) -> int:
         records[record_id] = (
             record if previous is None else _merge_duplicate(previous, record)
         )
-    return malformed
+    return malformed, oversized
 
 
 class _Walker:
@@ -287,6 +306,7 @@ class _Walker:
         self.metadata: dict[str, Any] = {}
         self.records: dict[str, dict] = {}
         self.malformed = 0
+        self.oversized = 0
         self.scanned_files = 0
 
     def _skip_for_budget(self, path: str) -> None:
@@ -320,7 +340,9 @@ class _Walker:
                         self.metadata[path]["steps"] = steps
             except (json.JSONDecodeError, ValueError):
                 pass
-        self.malformed += _parse_cru_lines(text, path, self.records)
+        malformed, oversized = _parse_cru_lines(text, path, self.records)
+        self.malformed += malformed
+        self.oversized += oversized
 
     def _scan_bytes(self, path: str, raw: bytes) -> None:
         self.used_bytes += len(raw)
@@ -513,9 +535,9 @@ def _merge_process(summary: dict, process: dict) -> None:
         if process["command"] not in summary["commands"]:
             summary["commands"].append(process["command"])
     if process.get("cpu_total_ms") is None:
-        summary["_cpu_complete"] = False
-    elif summary["_cpu_complete"]:
-        summary["cpu_total_ms"] += process["cpu_total_ms"]
+        summary["cpu_unmeasured_records"] += 1
+    else:
+        summary["cpu_measured_ms"] += process["cpu_total_ms"]
     if process.get("peak_rss_mb") is not None:
         summary["peak_rss_mb"] = max(
             summary["peak_rss_mb"] or 0, process["peak_rss_mb"]
@@ -540,8 +562,10 @@ def _span_ms(summary: dict) -> float | None:
 
 
 def _finalize_summary(summary: dict) -> None:
-    if not summary.pop("_cpu_complete"):
-        summary["cpu_total_ms"] = None
+    missing = summary["cpu_unmeasured_records"]
+    summary["cpu_total_ms"] = None if missing else summary["cpu_measured_ms"]
+    if missing == summary["processes"]:
+        summary["cpu_measured_ms"] = None
     summary.pop("_span_complete")
 
 
@@ -549,6 +573,7 @@ def build_report(
     archive_path: str,
     max_total_bytes: int = DEFAULT_MAX_TOTAL_BYTES,
     top: int = 10,
+    compact: bool = False,
 ) -> dict:
     archive_bytes = os.path.getsize(archive_path)
     walker = _Walker(max_total_bytes)
@@ -596,7 +621,8 @@ def build_report(
                 "commands": [],
                 "is_python": False,
                 "cpu_total_ms": 0.0,
-                "_cpu_complete": True,
+                "cpu_measured_ms": 0.0,
+                "cpu_unmeasured_records": 0,
                 "_span_complete": True,
                 "peak_rss_mb": None,
                 "start_time_ms": None,
@@ -621,7 +647,8 @@ def build_report(
                 "processes": 0,
                 "python_processes": 0,
                 "cpu_total_ms": 0.0,
-                "_cpu_complete": True,
+                "cpu_measured_ms": 0.0,
+                "cpu_unmeasured_records": 0,
                 "_span_complete": True,
                 "peak_rss_mb": None,
                 "start_time_ms": None,
@@ -634,41 +661,37 @@ def build_report(
         summary["span_ms"] = _span_ms(summary)
         _finalize_summary(summary)
 
-    by_rss = _sort_desc(activity_list, "peak_rss_mb")
-    by_cpu = _sort_desc(activity_list, "cpu_total_ms")
-    by_duration = _sort_desc(activity_list, "duration_ms")
     python = [entry for entry in activity_list if entry["is_python"]]
-
+    rankings = {}
+    for prefix, candidates in (("", activity_list), ("python_", python)):
+        for field in ("peak_rss_mb", "cpu_total_ms", "duration_ms"):
+            ranked = _sort_desc(candidates, field)[:top]
+            rankings[prefix + field] = (
+                [{"label": entry["label"], "value": entry[field]} for entry in ranked]
+                if compact
+                else [entry["label"] for entry in ranked]
+            )
+    archive = {
+        "path": archive_path,
+        "bytes": archive_bytes,
+        "scanned_files": walker.scanned_files,
+        "process_records": len(processes),
+        "scanned_bytes": walker.used_bytes,
+        "truncated": walker.truncated,
+        "malformed_cru_lines": walker.malformed,
+        "oversized_cru_lines": walker.oversized,
+    }
+    if compact:
+        return {"archive": archive, "rankings": rankings}
     return {
-        "archive": {
-            "path": archive_path,
-            "bytes": archive_bytes,
-            "scanned_files": walker.scanned_files,
-            "process_records": len(processes),
-            "scanned_bytes": walker.used_bytes,
-            "truncated": walker.truncated,
-            "malformed_cru_lines": walker.malformed,
-        },
+        "archive": archive,
         "metadata": walker.metadata,
         "entries": walker.entries,
         "ignored": walker.ignored,
         "steps": sorted(steps.values(), key=lambda item: item["step"]),
         "activities": activity_list,
         "processes": processes,
-        "rankings": {
-            "peak_rss_mb": [entry["label"] for entry in by_rss[:top]],
-            "cpu_total_ms": [entry["label"] for entry in by_cpu[:top]],
-            "duration_ms": [entry["label"] for entry in by_duration[:top]],
-            "python_peak_rss_mb": [
-                entry["label"] for entry in _sort_desc(python, "peak_rss_mb")[:top]
-            ],
-            "python_cpu_total_ms": [
-                entry["label"] for entry in _sort_desc(python, "cpu_total_ms")[:top]
-            ],
-            "python_duration_ms": [
-                entry["label"] for entry in _sort_desc(python, "duration_ms")[:top]
-            ],
-        },
+        "rankings": rankings,
     }
 
 
@@ -680,6 +703,12 @@ def _mb(value: float | None) -> str:
     return "-" if value is None else f"{value:.0f}MB"
 
 
+def _cpu_display(summary: dict) -> str:
+    if summary["cpu_unmeasured_records"]:
+        return f"{_seconds(summary['cpu_measured_ms'])} ({summary['cpu_unmeasured_records']} unknown)"
+    return _seconds(summary["cpu_total_ms"])
+
+
 def _table(entries: list[dict], top: int) -> list[str]:
     lines = [
         f"  {'peak_rss':>9}  {'cpu':>8}  {'duration':>8}  "
@@ -688,7 +717,7 @@ def _table(entries: list[dict], top: int) -> list[str]:
     for entry in entries[:top]:
         recipe = f"{entry['recipe_name'] or '-'} ({entry['recipe_type'] or '-'})"
         lines.append(
-            f"  {_mb(entry['peak_rss_mb']):>9}  {_seconds(entry['cpu_total_ms']):>8}  "
+            f"  {_mb(entry['peak_rss_mb']):>9}  {_cpu_display(entry):>8}  "
             f"{_seconds(entry['duration_ms']):>8}  {recipe:<26}  {entry['label']:<28}  "
             f"{', '.join(entry['commands'])[:60]}"
         )
@@ -701,7 +730,7 @@ def render_text(report: dict, top: int) -> str:
         f"# Scenario diagnostics: {meta['path']}",
         f"archive_bytes={meta['bytes']} scanned_bytes={meta['scanned_bytes']} scanned_files={meta['scanned_files']} "
         f"process_records={meta['process_records']} truncated={meta['truncated']} "
-        f"malformed_cru_lines={meta['malformed_cru_lines']}",
+        f"malformed_cru_lines={meta['malformed_cru_lines']} oversized_cru_lines={meta['oversized_cru_lines']}",
         "",
         "## Run metadata",
     ]
@@ -717,7 +746,7 @@ def render_text(report: dict, top: int) -> str:
         for step in report["steps"]:
             lines.append(
                 f"  {step['step']:<14}  {step['processes']:>9}  {step['python_processes']:>6}  "
-                f"{_mb(step['peak_rss_mb']):>8}  {_seconds(step['cpu_total_ms']):>7}  {_seconds(step['span_ms']):>8}"
+                f"{_mb(step['peak_rss_mb']):>8}  {_cpu_display(step):>7}  {_seconds(step['span_ms']):>8}"
             )
     else:
         lines.append("  (no CRU completion records found)")
@@ -753,6 +782,11 @@ def main(argv: list[str] | None = None) -> int:
         "--json", action="store_true", help="Emit the full structured report as JSON."
     )
     parser.add_argument(
+        "--compact",
+        action="store_true",
+        help="With --json, emit only archive summary and ranked metric values.",
+    )
+    parser.add_argument(
         "--top", type=int, default=10, help="Rows per ranking table in the text report."
     )
     parser.add_argument(
@@ -762,12 +796,16 @@ def main(argv: list[str] | None = None) -> int:
         help="Cap on total decompressed bytes read from the archive.",
     )
     args = parser.parse_args(argv)
+    if args.compact and not args.json:
+        parser.error("--compact requires --json")
     if args.top < 1:
         parser.error("--top must be at least 1")
     if args.max_bytes < 1:
         parser.error("--max-bytes must be at least 1")
     try:
-        report = build_report(args.archive, args.max_bytes, args.top)
+        report = build_report(
+            args.archive, args.max_bytes, args.top, compact=args.compact
+        )
     except FileNotFoundError:
         parser.error(f"archive not found: {args.archive}")
     except zipfile.BadZipFile:
