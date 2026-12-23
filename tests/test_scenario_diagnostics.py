@@ -880,3 +880,64 @@ def test_explicit_audit_start_update_are_not_completions():
         helper._cpu_total_ms({"userTimeMS": 10, "systemTimeMS": 2, "cuserTimeMS": 4})
         is None
     )
+
+
+def test_compact_reports_skipped_entries_and_ranking_omissions(tmp_path, monkeypatch):
+    helper = _load_helper()
+    monkeypatch.setattr(helper, "MAX_ENTRIES", 1)
+    archive = tmp_path / "incomplete.zip"
+    known = _log_record("one", "J1", "A1", "recipe", 10, 70, peak_rss=2, cpu_ms=60)
+    unknown = _log_record("two", "J2", "A2", "recipe", 20, 70, peak_rss=1, cpu_ms=0)
+    unknown["localProcess"].pop("cpuTotalMS")
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("step/localconfig.zip", b"config")
+        zf.writestr("step/broken.log.gz", b"not-gzip")
+        zf.writestr("step/another.log.gz", b"not-gzip")
+        zf.writestr(
+            "step/output.log",
+            "\n".join(
+                "Reporting completion of CRU:" + json.dumps(r) for r in (known, unknown)
+            ),
+        )
+    report = helper.build_report(str(archive), top=1, compact=True)
+    assert report["archive"]["skipped_diagnostic_entries"] == 2
+    assert report["archive"]["truncated"] is False
+    assert report["ranking_omissions"]["cpu_total_ms"] == {
+        "unmeasured": 1,
+        "beyond_top": 0,
+    }
+    assert report["ranking_omissions"]["peak_rss_mb"] == {
+        "unmeasured": 0,
+        "beyond_top": 1,
+    }
+
+
+def test_unidentified_crus_are_not_grouped_and_ranking_kinds_disambiguate(tmp_path):
+    helper = _load_helper()
+    archive = tmp_path / "activities.zip"
+    a = _log_record("one", "J", "A", "recipe", 10, 20, peak_rss=2, cpu_ms=5)
+    b = _log_record("two", "J", "A", "recipe", 100010, 100020, peak_rss=3, cpu_ms=6)
+    for r in (a, b):
+        r["context"] = {"type": "ANALYSIS_ML_TRAIN"}
+    c = _log_record("three", "J1", "A1", "recipe", 10, 20, peak_rss=4, cpu_ms=7)
+    d = dict(c, id="four", type="SINGLE_K8S_JOB", singleK8SJob={})
+    d.pop("localProcess")
+    with zipfile.ZipFile(archive, "w") as zf:
+        for path, r in (
+            ("step1/a.log", a),
+            ("step2/b.log", b),
+            ("step1/c.log", c),
+            ("step1/d.log", d),
+        ):
+            zf.writestr(path, "Reporting completion of CRU:" + json.dumps(r))
+    report = helper.build_report(str(archive))
+    assert len(report["activities"]) == 4
+    assert len({r["label"] for r in report["activities"] if r["job_id"] is None}) == 2
+    assert all(r["duration_ms"] == 10 for r in report["activities"])
+    compact = helper.build_report(str(archive), compact=True)
+    assert {
+        r["kind"] for r in compact["rankings"]["duration_ms"] if r["label"] == "J1 / A1"
+    } == {
+        "LOCAL_PROCESS",
+        "SINGLE_K8S_JOB",
+    }

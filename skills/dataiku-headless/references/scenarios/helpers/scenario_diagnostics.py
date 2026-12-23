@@ -303,6 +303,7 @@ class _Walker:
         self.truncated = False
         self.entries: list[dict] = []
         self.ignored: list[dict] = []
+        self.skipped_diagnostic_entries = 0
         self.metadata: dict[str, Any] = {}
         self.records: dict[str, dict] = {}
         self.malformed = 0
@@ -318,6 +319,8 @@ class _Walker:
             self.entries.append({"path": path, "bytes": size, "kind": kind})
 
     def _ignore(self, path: str, reason: str) -> None:
+        if reason not in {"configuration copy", "os metadata"}:
+            self.skipped_diagnostic_entries += 1
         if len(self.ignored) < MAX_ENTRIES:
             self.ignored.append({"path": path, "reason": reason})
 
@@ -591,25 +594,25 @@ def build_report(
     for process in processes:
         process["step"] = _step_of(process["source"])
 
-    activities: dict[str, dict] = {}
-    for process in processes:
-        key = "|".join(
-            str(part)
-            for part in (
-                process.get("job_id"),
-                process.get("activity_id"),
-                process.get("recipe_name"),
-                process.get("kind"),
-            )
+    activities: dict[tuple, dict] = {}
+    for index, process in enumerate(processes, 1):
+        identifiers = (
+            process.get("job_id"),
+            process.get("activity_id"),
+            process.get("recipe_name"),
         )
+        key = (*identifiers, process.get("kind"))
+        if any(identifiers):
+            label = _activity_label(*identifiers)
+        else:
+            # No business identifier establishes a shared activity. Each deduplicated
+            # CRU is independent; do not infer a duration spanning unrelated runs.
+            key = (*key, index)
+            label = f"(unidentified) / {process['step']} / CRU {index}"
         entry = activities.setdefault(
             key,
             {
-                "label": _activity_label(
-                    process.get("job_id"),
-                    process.get("activity_id"),
-                    process.get("recipe_name"),
-                ),
+                "label": label,
                 "job_id": process.get("job_id"),
                 "activity_id": process.get("activity_id"),
                 "recipe_name": process.get("recipe_name"),
@@ -663,11 +666,24 @@ def build_report(
 
     python = [entry for entry in activity_list if entry["is_python"]]
     rankings = {}
+    ranking_omissions = {}
     for prefix, candidates in (("", activity_list), ("python_", python)):
         for field in ("peak_rss_mb", "cpu_total_ms", "duration_ms"):
-            ranked = _sort_desc(candidates, field)[:top]
+            measured = _sort_desc(candidates, field)
+            ranked = measured[:top]
+            ranking_omissions[prefix + field] = {
+                "unmeasured": len(candidates) - len(measured),
+                "beyond_top": len(measured) - len(ranked),
+            }
             rankings[prefix + field] = (
-                [{"label": entry["label"], "value": entry[field]} for entry in ranked]
+                [
+                    {
+                        "label": entry["label"],
+                        "kind": entry["kind"],
+                        "value": entry[field],
+                    }
+                    for entry in ranked
+                ]
                 if compact
                 else [entry["label"] for entry in ranked]
             )
@@ -680,9 +696,14 @@ def build_report(
         "truncated": walker.truncated,
         "malformed_cru_lines": walker.malformed,
         "oversized_cru_lines": walker.oversized,
+        "skipped_diagnostic_entries": walker.skipped_diagnostic_entries,
     }
     if compact:
-        return {"archive": archive, "rankings": rankings}
+        return {
+            "archive": archive,
+            "rankings": rankings,
+            "ranking_omissions": ranking_omissions,
+        }
     return {
         "archive": archive,
         "metadata": walker.metadata,
@@ -692,6 +713,7 @@ def build_report(
         "activities": activity_list,
         "processes": processes,
         "rankings": rankings,
+        "ranking_omissions": ranking_omissions,
     }
 
 

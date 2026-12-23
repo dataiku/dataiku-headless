@@ -22,19 +22,20 @@ Run `./helpers/scenario_diagnostics.py` against the archive instead of unzipping
 python3 <path-to-this-guide>/helpers/scenario_diagnostics.py DIAGNOSTICS.zip --json
 ```
 
-`--json` prints the full structured report. Add `--compact` for only the archive summary and top-ranking labels with metric values; omit it to inspect individual steps, activities and processes. `--top N` limits every ranking in JSON and every ranking table in text. `--max-bytes` caps bytes read from nested archives, text entries, and decompressed gzip logs; `truncated: true` means the cap stopped scanning before the archive ended.
+`--json` prints the full structured report. Add `--compact` for only the archive summary and top-ranking labels with CRU kinds and metric values, plus omission counts; omit it to inspect individual steps, activities and processes. `--top N` limits every ranking in JSON and every ranking table in text. `--max-bytes` caps bytes read from nested archives, text entries, and decompressed gzip logs; `truncated: true` means the cap stopped scanning before the archive ended.
 
 ## Reading the report
 
 | Field | Meaning |
 | --- | --- |
-| `archive` | Scanned file count, unique CRU process records, byte-budget, malformed-line and oversized CRU candidate counts. |
+| `archive` | Scanned file count, unique CRU process records, byte-budget, malformed-line and oversized CRU candidate counts, and skipped/capped diagnostic entries (excluding configuration copies and OS metadata). |
 | `metadata` | Only string `scenarioId` and `triggerType`, plus `steps` when it is a list of strings, from `run.json` or `run-summary.json`; no other metadata is emitted. |
 | `entries`, `ignored` | Archive contents and why entries were skipped. |
 | `steps` | Per step folder: process counts, `peak_rss_mb`, `cpu_total_ms`, and `span_ms` from earliest start to latest end of its CRU processes. |
-| `activities` | Processes grouped by job, activity, recipe, and canonical CRU kind (explicit or inferred), with summed CPU time, peak RAM, and start-to-end duration. |
+| `activities` | Processes grouped by job, activity, recipe, and canonical CRU kind (explicit or inferred), with summed CPU time, peak RAM, and start-to-end duration. Without a job, activity or recipe identifier, each deduplicated CRU is reported independently. |
 | `processes` | One record per unique CRU process, with its preferred source log path (values may also come from duplicate copies). |
-| `rankings` | Activity labels ordered by peak RAM, CPU time, and duration, plus the same three restricted to Python recipes. |
+| `rankings` | Activity labels ordered by peak RAM, CPU time, and duration, plus the same three restricted to Python recipes; compact entries include kind and value. |
+| `ranking_omissions` | Per ranking, counts of candidate activities without the measurement, and measured activities beyond the top limit. |
 
 - `peak_rss_mb` comes from `localProcess.vmRSSPeakMB`, falling back to `vmHWMMB` then `vmRSSMB`; `peak_rss_field` names the field used.
 - `cpu_total_ms` is `cpuTotalMS`, falling back to documented `userTimeMS + systemTimeMS` (or the legacy `cpuUserTimeMS + cpuSystemTimeMS`). Both fallbacks add documented child user and system time when present. A missing process CPU value makes its activity and step CPU total unknown rather than zero; `cpu_measured_ms` is the subtotal of measured records (null if none), and `cpu_unmeasured_records` counts missing measurements. CPU rankings continue to exclude incomplete totals. Kubernetes consumption requires [cluster-level reporting](https://doc.dataiku.com/dss/latest/operations/compute-resource-usage-reporting.html).
