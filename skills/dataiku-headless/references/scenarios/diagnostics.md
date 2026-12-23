@@ -32,12 +32,12 @@ python3 <path-to-this-guide>/helpers/scenario_diagnostics.py DIAGNOSTICS.zip --j
 | `metadata` | Only string `scenarioId` and `triggerType`, plus `steps` when it is a list of strings, from `run.json` or `run-summary.json`; no other metadata is emitted. |
 | `entries`, `ignored` | Archive contents and why entries were skipped. |
 | `steps` | Per step folder: process counts, `peak_rss_mb`, `cpu_total_ms`, and `span_ms` from earliest start to latest end of its CRU processes. |
-| `activities` | Processes grouped by job, activity, recipe, and canonical CRU kind (explicit or inferred), with summed CPU time, peak RAM, and start-to-end duration. Without a job, activity or recipe identifier, each deduplicated CRU is reported independently. |
+| `activities` | Processes grouped by job/activity identity and canonical CRU kind (explicit or inferred), using recipe as a fallback identifier if the pair is incomplete, with summed CPU time, peak RAM, and start-to-end duration. Without a job, activity or recipe identifier, each deduplicated CRU is reported independently. |
 | `processes` | One record per unique CRU process, with its preferred source log path (values may also come from duplicate copies). |
 | `rankings` | Activity labels ordered by peak RAM, CPU time, and duration, plus the same three restricted to Python recipes; compact entries include kind and value. |
 | `ranking_omissions` | Per ranking, counts of candidate activities without the measurement, and measured activities beyond the top limit. |
 
-- `peak_rss_mb` comes from `localProcess.vmRSSPeakMB`, falling back to `vmHWMMB` then `vmRSSMB`; `peak_rss_field` names the field used.
+- `peak_rss_mb` comes from `localProcess.vmRSSPeakMB`, falling back to `vmHWMMB` then `vmRSSMB`; `peak_rss_field` names the field used; when duplicate copies provide different RSS fields, the preferred field in this order is retained independently of step provenance.
 - `cpu_total_ms` is `cpuTotalMS`, falling back to documented `userTimeMS + systemTimeMS` (or the legacy `cpuUserTimeMS + cpuSystemTimeMS`). Both fallbacks add documented child user and system time when present. A missing process CPU value makes its activity and step CPU total unknown rather than zero; `cpu_measured_ms` is the subtotal of measured records (null if none), and `cpu_unmeasured_records` counts missing measurements. CPU rankings continue to exclude incomplete totals. Kubernetes consumption requires [cluster-level reporting](https://doc.dataiku.com/dss/latest/operations/compute-resource-usage-reporting.html).
 - `duration_ms` is CRU `endTime - startTime` and is absent when the record carries no end time. Unknown CPU, RAM, or duration values are omitted from that metric's rankings rather than assigned an arbitrary rank. If any process is missing a start or end time, the aggregate duration or span is unknown.
 - `recipe_name`, `recipe_type`, `activity_id`, and `job_id` attribute cost to a Flow object.

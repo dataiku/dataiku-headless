@@ -941,3 +941,48 @@ def test_unidentified_crus_are_not_grouped_and_ranking_kinds_disambiguate(tmp_pa
         "LOCAL_PROCESS",
         "SINGLE_K8S_JOB",
     }
+
+
+def test_duplicate_preserves_peak_rss_over_step_instantaneous_fallback(tmp_path):
+    helper = _load_helper()
+    root = _log_record("same", "J1", "A1", "recipe", 10, 70, peak_rss=4096, cpu_ms=60)
+    step = _log_record("same", "J1", "A1", "recipe", 10, 70, peak_rss=16, cpu_ms=60)
+    step["localProcess"]["vmRSSMB"] = step["localProcess"].pop("vmRSSPeakMB")
+    competitor = _log_record("other", "J2", "A2", "other", 1, 4, peak_rss=256, cpu_ms=1)
+    for name, entries in (
+        ("root-first", [("root.log", root), ("step1/output.log", step)]),
+        ("step-first", [("step1/output.log", step), ("root.log", root)]),
+    ):
+        archive = tmp_path / f"{name}.zip"
+        with zipfile.ZipFile(archive, "w") as zf:
+            for path, record in entries + [("step2/output.log", competitor)]:
+                zf.writestr(path, "Reporting completion of CRU:" + json.dumps(record))
+        report = helper.build_report(str(archive))
+        process = next(p for p in report["processes"] if p["job_id"] == "J1")
+        assert process["source"] == "step1/output.log"
+        assert process["peak_rss_mb"] == 4096
+        assert process["peak_rss_field"] == "vmRSSPeakMB"
+        assert report["rankings"]["peak_rss_mb"][0] == "J1 / A1"
+
+
+def test_identified_activity_does_not_split_on_missing_recipe_name(tmp_path):
+    helper = _load_helper()
+    archive = tmp_path / "recipe-name.zip"
+    a = _log_record("a", "J1", "A1", "recipe", 10, 70, peak_rss=2, cpu_ms=60)
+    b = _log_record("b", "J1", "A1", "recipe", 80, 140, peak_rss=3, cpu_ms=60)
+    b["context"].pop("recipeName")
+    other = _log_record("other", "J2", "A2", "other", 1, 4, peak_rss=1, cpu_ms=100)
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr(
+            "step/output.log",
+            "\n".join(
+                "Reporting completion of CRU:" + json.dumps(p) for p in (a, b, other)
+            ),
+        )
+    report = helper.build_report(str(archive))
+    assert len(report["activities"]) == 2
+    entry = next(r for r in report["activities"] if r["job_id"] == "J1")
+    assert entry["recipe_name"] == "recipe"
+    assert entry["processes"] == 2
+    assert entry["cpu_total_ms"] == 120
+    assert report["rankings"]["cpu_total_ms"] == ["J1 / A1", "J2 / A2"]

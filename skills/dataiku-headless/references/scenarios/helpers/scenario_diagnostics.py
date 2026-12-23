@@ -163,8 +163,11 @@ def _cpu_total_ms(detail: dict | None) -> float | None:
     return None
 
 
+RSS_FIELDS = ("vmRSSPeakMB", "vmHWMMB", "vmRSSMB")
+
+
 def _peak_rss(detail: dict | None) -> tuple[float | None, str | None]:
-    for field in ("vmRSSPeakMB", "vmHWMMB", "vmRSSMB"):
+    for field in RSS_FIELDS:
         value = _metric(detail, field)
         if value is not None:
             return value, field
@@ -251,6 +254,16 @@ def _merge_duplicate(previous: dict, record: dict) -> dict:
         key: value if value is not None else fallback[key]
         for key, value in preferred.items()
     }
+    # A true peak is more meaningful than an instantaneous RSS fallback, regardless
+    # of which copy supplies the preferred step provenance.
+    preferred_rss = preferred["peak_rss_field"]
+    fallback_rss = fallback["peak_rss_field"]
+    if fallback_rss is not None and (
+        preferred_rss is None
+        or RSS_FIELDS.index(fallback_rss) < RSS_FIELDS.index(preferred_rss)
+    ):
+        merged["peak_rss_mb"] = fallback["peak_rss_mb"]
+        merged["peak_rss_field"] = fallback_rss
     # Duration and classification derive from the chosen component fields.
     merged["duration_ms"] = _duration_ms(merged["start_time_ms"], merged["end_time_ms"])
     merged["is_python"] = _is_python(
@@ -601,7 +614,15 @@ def build_report(
             process.get("activity_id"),
             process.get("recipe_name"),
         )
-        key = (*identifiers, process.get("kind"))
+        job_id, activity_id, recipe_name = identifiers
+        # A known job/activity pair is the identity; recipe is metadata rather
+        # than an additional grouping key. Keep the existing fallback otherwise.
+        key = (
+            job_id,
+            activity_id,
+            None if job_id and activity_id else recipe_name,
+            process.get("kind"),
+        )
         if any(identifiers):
             label = _activity_label(*identifiers)
         else:
@@ -633,6 +654,9 @@ def build_report(
                 "duration_ms": None,
             },
         )
+        for field in ("recipe_name", "recipe_type", "activity_type"):
+            if entry[field] is None:
+                entry[field] = process[field]
         _merge_process(entry, process)
         if process["step"] not in entry["steps"]:
             entry["steps"].append(process["step"])
