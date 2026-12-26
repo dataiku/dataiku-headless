@@ -33,7 +33,7 @@ python3 <path-to-this-guide>/helpers/scenario_diagnostics.py DIAGNOSTICS.zip --j
 | `entries`, `ignored` | Archive contents and why entries were skipped. |
 | `steps` | Per step folder: process counts, `peak_rss_mb`, `cpu_total_ms`, and `span_ms` from earliest start to latest end of its CRU processes. |
 | `activities` | Processes grouped by job/activity identity and canonical CRU kind (explicit or inferred), using recipe as a fallback identifier if the pair is incomplete, with summed CPU time, peak RAM, and start-to-end duration. Without a job, activity or recipe identifier, each deduplicated CRU is reported independently. |
-| `processes` | One record per unique CRU process, with its preferred source log path (values may also come from duplicate copies). |
+| `processes` | One record per unique CRU process, with its preferred source log path (values may also come from duplicate copies). ID-less copies with the same kind, job/activity, PID and start time deduplicate even if one omits the command. |
 | `rankings` | Activity labels ordered by peak RAM, CPU time, and duration, plus the same three restricted to Python recipes; compact entries include kind and value. |
 | `ranking_omissions` | Per ranking, counts of candidate activities without the measurement, and measured activities beyond the top limit. |
 

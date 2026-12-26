@@ -1115,10 +1115,18 @@ def test_idless_cru_fallback_keeps_distinct_resource_kinds(tmp_path):
         ]
 
 
-def test_overdepth_run_metadata_does_not_abort_archive(tmp_path):
+def test_metadata_decoder_recursion_error_does_not_abort_archive(tmp_path, monkeypatch):
     helper = _load_helper()
     archive = tmp_path / "deep-metadata.zip"
     deep = '{"unused":' + "[" * 10000 + "0" + "]" * 10000 + "}"
+    original_loads = helper.json.loads
+
+    def loads(text, *args, **kwargs):
+        if text == deep:
+            raise RecursionError("simulated metadata nesting limit")
+        return original_loads(text, *args, **kwargs)
+
+    monkeypatch.setattr(helper.json, "loads", loads)
     good = _log_record("valid", "J", "A", "recipe", 1, 2, peak_rss=1, cpu_ms=1)
     with zipfile.ZipFile(archive, "w") as zf:
         zf.writestr("run.json", deep)
@@ -1132,3 +1140,34 @@ def test_overdepth_run_metadata_does_not_abort_archive(tmp_path):
     assert report["archive"]["skipped_diagnostic_entries"] == 2
     assert report["metadata"] == {"step/run.json": {"scenarioId": "valid"}}
     assert report["rankings"]["cpu_total_ms"] == ["J / A"]
+
+
+def test_idless_pid_start_deduplicates_optional_command(tmp_path):
+    helper = _load_helper()
+    root = _log_record("", "J", "A", "recipe", 10, 70, peak_rss=8, cpu_ms=60)
+    root["context"].pop("recipeType")
+    step = json.loads(json.dumps(root))
+    step["localProcess"].pop("commandName")
+    other = _log_record("", "J", "A", "recipe", 80, 90, peak_rss=2, cpu_ms=7)
+    other["localProcess"]["pid"] = root["localProcess"]["pid"]
+    for index, records in enumerate(
+        (
+            (("output.log", root), ("step/output.log", step)),
+            (("step/output.log", step), ("output.log", root)),
+        )
+    ):
+        archive = tmp_path / f"pid-{index}.zip"
+        with zipfile.ZipFile(archive, "w") as zf:
+            for path, record in records:
+                zf.writestr(path, "Reporting completion of CRU:" + json.dumps(record))
+            zf.writestr(
+                "step/other.log", "Reporting completion of CRU:" + json.dumps(other)
+            )
+        report = helper.build_report(str(archive))
+        assert report["archive"]["process_records"] == 2
+        assert report["activities"][0]["cpu_total_ms"] == 67
+        process = next(p for p in report["processes"] if p["start_time_ms"] == 10)
+        assert process["source"] == "step/output.log"
+        assert process["command"] == "/dataiku/bin/python"
+        assert process["is_python"] is True
+        assert len(report["steps"]) == 1

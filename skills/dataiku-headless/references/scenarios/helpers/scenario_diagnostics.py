@@ -232,6 +232,13 @@ def _build_record(payload: dict, source: str) -> tuple[tuple, dict]:
     if record_id:
         identity = ("id", record_id)
     else:
+        # A PID and start time identify a process even when a log copy omits
+        # the optional command. Retain the command discriminator otherwise.
+        command_key = (
+            None
+            if record["pid"] is not None and record["start_time_ms"] is not None
+            else record["command"]
+        )
         # Distinguish resource kinds even when their process attributes are absent.
         identity = (
             "fallback",
@@ -240,7 +247,7 @@ def _build_record(payload: dict, source: str) -> tuple[tuple, dict]:
             record["activity_id"],
             record["start_time_ms"],
             record["pid"],
-            record["command"],
+            command_key,
         )
     return identity, record
 
