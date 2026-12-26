@@ -188,7 +188,7 @@ def _is_python(command: str, recipe_type: str) -> bool:
     return "python" in command.lower().rsplit("/", 1)[-1]
 
 
-def _build_record(payload: dict, source: str) -> tuple[str, dict]:
+def _build_record(payload: dict, source: str) -> tuple[tuple, dict]:
     payload = _normalize_keys(payload)
     context = payload.get("context") if isinstance(payload.get("context"), dict) else {}
     kind = _clean_str(payload.get("type")).upper()
@@ -229,18 +229,20 @@ def _build_record(payload: dict, source: str) -> tuple[str, dict]:
         "is_python": _is_python(command, recipe_type),
     }
     record_id = _clean_str(payload.get("id"))
-    if not record_id:
-        record_id = "|".join(
-            str(part)
-            for part in (
-                record["job_id"],
-                record["activity_id"],
-                record["start_time_ms"],
-                record["pid"],
-                record["command"],
-            )
+    if record_id:
+        identity = ("id", record_id)
+    else:
+        # Distinguish resource kinds even when their process attributes are absent.
+        identity = (
+            "fallback",
+            record["kind"],
+            record["job_id"],
+            record["activity_id"],
+            record["start_time_ms"],
+            record["pid"],
+            record["command"],
         )
-    return record_id, record
+    return identity, record
 
 
 def _merge_duplicate(previous: dict, record: dict) -> dict:
@@ -274,7 +276,7 @@ def _merge_duplicate(previous: dict, record: dict) -> dict:
 
 
 def _parse_cru_lines(
-    text: str, source: str, records: dict[str, dict]
+    text: str, source: str, records: dict[tuple, dict]
 ) -> tuple[int, int]:
     """Parse completions; return counts of malformed and oversized candidates."""
     malformed = oversized = 0
@@ -325,7 +327,7 @@ class _Walker:
         self.ignored: list[dict] = []
         self.skipped_diagnostic_entries = 0
         self.metadata: dict[str, Any] = {}
-        self.records: dict[str, dict] = {}
+        self.records: dict[tuple, dict] = {}
         self.malformed = 0
         self.oversized = 0
         self.scanned_files = 0
@@ -361,6 +363,8 @@ class _Walker:
                         isinstance(step, str) for step in steps
                     ):
                         self.metadata[path]["steps"] = steps
+            except RecursionError:
+                self._ignore(path, "metadata nesting exceeds decoder limit")
             except (json.JSONDecodeError, ValueError):
                 pass
         malformed, oversized = _parse_cru_lines(text, path, self.records)

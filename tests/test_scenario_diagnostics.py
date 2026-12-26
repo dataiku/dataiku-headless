@@ -1075,3 +1075,60 @@ def test_overdepth_cru_candidates_do_not_abort_archive(tmp_path):
     assert report["archive"]["oversized_cru_lines"] == 0
     assert report["archive"]["process_records"] == 1
     assert report["rankings"]["python_cpu_total_ms"][0]["label"] == "J / A"
+
+
+def test_idless_cru_fallback_keeps_distinct_resource_kinds(tmp_path):
+    helper = _load_helper()
+    context = {"type": "JOB_ACTIVITY", "jobId": "J", "activityId": "A"}
+    connection = {
+        "context": context,
+        "startTime": 100,
+        "endTime": 200,
+        "sqlConnection": {},
+    }
+    query = {
+        "context": context,
+        "startTime": 100,
+        "endTime": 1000,
+        "sqlQuery": {},
+    }
+    # An explicit kind and an inferred kind should still deduplicate a copy.
+    duplicate = {**query, "type": "SQL_QUERY"}
+    for index, records in enumerate(((connection, query), (query, connection))):
+        archive = tmp_path / f"kinds-{index}.zip"
+        with zipfile.ZipFile(archive, "w") as zf:
+            zf.writestr(
+                "output.log",
+                "\n".join(
+                    "Reporting completion of CRU:" + json.dumps(r) for r in records
+                ),
+            )
+            zf.writestr(
+                "step/output.log",
+                "Reporting completion of CRU:" + json.dumps(duplicate),
+            )
+        report = helper.build_report(str(archive), compact=True)
+        assert report["archive"]["process_records"] == 2
+        assert report["rankings"]["duration_ms"] == [
+            {"label": "J / A", "kind": "SQL_QUERY", "value": 900},
+            {"label": "J / A", "kind": "SQL_CONNECTION", "value": 100},
+        ]
+
+
+def test_overdepth_run_metadata_does_not_abort_archive(tmp_path):
+    helper = _load_helper()
+    archive = tmp_path / "deep-metadata.zip"
+    deep = '{"unused":' + "[" * 10000 + "0" + "]" * 10000 + "}"
+    good = _log_record("valid", "J", "A", "recipe", 1, 2, peak_rss=1, cpu_ms=1)
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("run.json", deep)
+        zf.writestr("run-summary.json", deep)
+        zf.writestr("step/run.json", json.dumps({"scenarioId": "valid"}))
+        zf.writestr(
+            "step/output.log", "Reporting completion of CRU:" + json.dumps(good)
+        )
+    report = helper.build_report(str(archive))
+    assert report["archive"]["process_records"] == 1
+    assert report["archive"]["skipped_diagnostic_entries"] == 2
+    assert report["metadata"] == {"step/run.json": {"scenarioId": "valid"}}
+    assert report["rankings"]["cpu_total_ms"] == ["J / A"]

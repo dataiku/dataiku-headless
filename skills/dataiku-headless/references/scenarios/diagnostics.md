@@ -16,7 +16,7 @@ Run `./helpers/scenario_diagnostics.py` against the archive instead of unzipping
 - skips `localconfig.zip` copies of instance and project configuration
 - decompresses `*.gz` logs and opens nested `.zip` archives (for example a job diagnosis inside a step folder)
 - parses CRU completion records from both shapes found in logs: `Reporting completion of CRU:{...}` lines and `{"msgType": "compute-resource-usage-complete", ...}` messages
-- skips CRU start/update records and malformed or excessively nested lines; flags oversized CRU candidates; merges duplicate completion records without double-counting, favouring step-scoped provenance and retaining known values from other copies
+- skips CRU start/update records and malformed or excessively nested lines; flags oversized CRU candidates; merges duplicate completion records without double-counting, distinguishing resource kinds for ID-less records, favouring step-scoped provenance and retaining known values from other copies
 
 ```bash
 python3 <path-to-this-guide>/helpers/scenario_diagnostics.py DIAGNOSTICS.zip --json
@@ -29,7 +29,7 @@ python3 <path-to-this-guide>/helpers/scenario_diagnostics.py DIAGNOSTICS.zip --j
 | Field | Meaning |
 | --- | --- |
 | `archive` | Scanned file count, unique CRU process records, byte-budget, malformed-line and oversized CRU candidate counts, and skipped/capped diagnostic entries (excluding configuration copies and OS metadata). |
-| `metadata` | Only string `scenarioId` and `triggerType`, plus `steps` when it is a list of strings, from `run.json` or `run-summary.json`; no other metadata is emitted. |
+| `metadata` | Only string `scenarioId` and `triggerType`, plus `steps` when it is a list of strings, from `run.json` or `run-summary.json`; no other metadata is emitted. Metadata exceeding the decoder nesting limit is skipped and reported in `ignored`. |
 | `entries`, `ignored` | Archive contents and why entries were skipped. |
 | `steps` | Per step folder: process counts, `peak_rss_mb`, `cpu_total_ms`, and `span_ms` from earliest start to latest end of its CRU processes. |
 | `activities` | Processes grouped by job/activity identity and canonical CRU kind (explicit or inferred), using recipe as a fallback identifier if the pair is incomplete, with summed CPU time, peak RAM, and start-to-end duration. Without a job, activity or recipe identifier, each deduplicated CRU is reported independently. |
