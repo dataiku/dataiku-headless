@@ -243,6 +243,7 @@ def _build_record(payload: dict, source: str) -> tuple[tuple, dict]:
         identity = (
             "fallback",
             record["kind"],
+            record["project_key"],
             record["job_id"],
             record["activity_id"],
             record["start_time_ms"],
@@ -633,9 +634,10 @@ def build_report(
             process.get("recipe_name"),
         )
         job_id, activity_id, recipe_name = identifiers
-        # A known job/activity pair is the identity; recipe is metadata rather
-        # than an additional grouping key. Keep the existing fallback otherwise.
+        # Job/activity identifiers are project-scoped; recipe is metadata for
+        # a known pair. Missing project metadata stays in its own unknown scope.
         key = (
+            process.get("project_key"),
             job_id,
             activity_id,
             None if job_id and activity_id else recipe_name,
@@ -652,6 +654,7 @@ def build_report(
             key,
             {
                 "label": label,
+                "project_key": process.get("project_key"),
                 "job_id": process.get("job_id"),
                 "activity_id": process.get("activity_id"),
                 "recipe_name": process.get("recipe_name"),
@@ -684,6 +687,15 @@ def build_report(
         entry["duration_ms"] = _span_ms(entry)
         _finalize_summary(entry)
     activity_list = list(activities.values())
+    # Preserve ordinary labels for a single project, but distinguish colliding
+    # labels in a multi-project report (including the unknown-project scope).
+    projects_by_label: dict[str, set[str | None]] = {}
+    for entry in activity_list:
+        projects_by_label.setdefault(entry["label"], set()).add(entry["project_key"])
+    for entry in activity_list:
+        if len(projects_by_label[entry["label"]]) > 1:
+            project = entry["project_key"] or "(unknown)"
+            entry["label"] += f" [project {project}]"
 
     steps: dict[str, dict] = {}
     for process in processes:

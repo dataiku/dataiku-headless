@@ -1171,3 +1171,93 @@ def test_idless_pid_start_deduplicates_optional_command(tmp_path):
         assert process["command"] == "/dataiku/bin/python"
         assert process["is_python"] is True
         assert len(report["steps"]) == 1
+
+
+def test_activity_rankings_keep_distinct_projects(tmp_path):
+    helper = _load_helper()
+    archive = tmp_path / "projects.zip"
+    records = [
+        _log_record("a", "J", "A", "recipe", 10, 70, peak_rss=2, cpu_ms=60),
+        _log_record("b", "J", "A", "recipe", 10, 70, peak_rss=2, cpu_ms=60),
+        _log_record("c", "OTHER", "A", "other", 1, 101, peak_rss=1, cpu_ms=100),
+        _log_record("d", "J", "A", "recipe", 10, 20, peak_rss=1, cpu_ms=10),
+    ]
+    records[0]["context"]["projectKey"] = "P1"
+    records[1]["context"]["projectKey"] = "P2"
+    records[2]["context"]["projectKey"] = "P3"
+    records[3]["context"].pop("projectKey")
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr(
+            "step/output.log",
+            "\n".join("Reporting completion of CRU:" + json.dumps(r) for r in records),
+        )
+    report = helper.build_report(str(archive))
+    assert report["archive"]["process_records"] == 4
+    assert len(report["activities"]) == 4
+    activities = {entry["project_key"]: entry for entry in report["activities"]}
+    assert {key: entry["cpu_total_ms"] for key, entry in activities.items()} == {
+        "P1": 60,
+        "P2": 60,
+        "P3": 100,
+        None: 10,
+    }
+    assert len({entry["label"] for entry in activities.values()}) == 4
+    assert report["rankings"]["cpu_total_ms"][0] == "OTHER / A"
+    compact = helper.build_report(str(archive), compact=True)
+    assert [r["value"] for r in compact["rankings"]["cpu_total_ms"]] == [
+        100,
+        60,
+        60,
+        10,
+    ]
+    assert {r["label"] for r in compact["rankings"]["cpu_total_ms"]} == {
+        entry["label"] for entry in activities.values()
+    }
+
+
+def test_idless_fallback_keeps_project_local_processes_distinct(tmp_path):
+    helper = _load_helper()
+    archive = tmp_path / "idless-projects.zip"
+    first = _log_record("", "J", "A", "recipe", 10, 70, peak_rss=2, cpu_ms=60)
+    first["context"]["projectKey"] = "P1"
+    second = json.loads(json.dumps(first))
+    second["context"]["projectKey"] = "P2"
+    unknown = json.loads(json.dumps(first))
+    unknown["context"].pop("projectKey")
+    with zipfile.ZipFile(archive, "w") as zf:
+        for path, records in (
+            ("output.log", (first, second, unknown)),
+            ("step/output.log", (first, second, unknown)),
+        ):
+            zf.writestr(
+                path,
+                "\n".join(
+                    "Reporting completion of CRU:" + json.dumps(r) for r in records
+                ),
+            )
+    report = helper.build_report(str(archive))
+    assert report["archive"]["process_records"] == 3
+    assert {r["project_key"] for r in report["processes"]} == {"P1", "P2", None}
+    assert {r["source"] for r in report["processes"]} == {"step/output.log"}
+    assert sorted(r["cpu_total_ms"] for r in report["activities"]) == [60, 60, 60]
+
+
+def test_missing_project_key_retains_legacy_same_activity_summary(tmp_path):
+    helper = _load_helper()
+    archive = tmp_path / "unknown-project.zip"
+    first = _log_record("a", "J", "A", "recipe", 10, 70, peak_rss=2, cpu_ms=60)
+    second = _log_record("b", "J", "A", "recipe", 80, 140, peak_rss=3, cpu_ms=60)
+    for record in (first, second):
+        record["context"].pop("projectKey")
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr(
+            "step/output.log",
+            "\n".join(
+                "Reporting completion of CRU:" + json.dumps(r) for r in (first, second)
+            ),
+        )
+    report = helper.build_report(str(archive))
+    assert len(report["activities"]) == 1
+    assert report["activities"][0].get("project_key") is None
+    assert report["activities"][0]["cpu_total_ms"] == 120
+    assert report["rankings"]["cpu_total_ms"] == ["J / A"]
