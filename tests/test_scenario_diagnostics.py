@@ -986,3 +986,92 @@ def test_identified_activity_does_not_split_on_missing_recipe_name(tmp_path):
     assert entry["processes"] == 2
     assert entry["cpu_total_ms"] == 120
     assert report["rankings"]["cpu_total_ms"] == ["J1 / A1", "J2 / A2"]
+
+
+def test_python_rankings_use_recipe_type_before_command(tmp_path):
+    helper = _load_helper()
+    archive = tmp_path / "recipe-types.zip"
+    cases = (
+        ("visual", "prediction_scoring", "/bin/python", 999),
+        ("code", "python", "/bin/java", 50),
+        ("spark", "pyspark", "/bin/java", 40),
+        ("fallback", "", "/bin/python3", 30),
+        ("other", "", "/bin/java", 20),
+    )
+    lines = []
+    for name, recipe_type, command, metric in cases:
+        record = _log_record(
+            name,
+            "J",
+            name,
+            name,
+            1,
+            metric + 1,
+            peak_rss=metric,
+            cpu_ms=metric,
+            recipe_type=recipe_type,
+            command=command,
+        )
+        lines.append("Reporting completion of CRU:" + json.dumps(record))
+    # A companion process lacking recipe metadata must not override a known
+    # visual recipe's type when the activity is assembled.
+    companion = _log_record(
+        "companion",
+        "J",
+        "visual",
+        "visual",
+        2,
+        5,
+        peak_rss=1000,
+        cpu_ms=5,
+        recipe_type="",
+        command="/bin/python",
+    )
+    lines.append("Reporting completion of CRU:" + json.dumps(companion))
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("step/output.log", "\n".join(lines))
+    report = helper.build_report(str(archive))
+    compact_report = helper.build_report(str(archive), compact=True)
+    by_label = {entry["label"]: entry for entry in report["activities"]}
+    assert by_label["J / visual"]["is_python"] is False
+    assert by_label["J / spark"]["is_python"] is True
+    assert report["rankings"]["peak_rss_mb"][0] == "J / visual"
+    for metric in ("peak_rss_mb", "cpu_total_ms", "duration_ms"):
+        labels = ["J / code", "J / spark", "J / fallback"]
+        assert report["rankings"]["python_" + metric] == labels
+        assert [
+            item["label"] for item in compact_report["rankings"]["python_" + metric]
+        ] == labels
+
+
+def test_overdepth_cru_candidates_do_not_abort_archive(tmp_path):
+    archive = tmp_path / "deep.zip"
+    good = _log_record("valid", "J", "A", "recipe", 1, 2, peak_rss=1, cpu_ms=1)
+    raw = json.dumps(good)
+    # Cover depth failures during recursive normalization and JSON decoding.
+    deep_lines = [
+        "Reporting completion of CRU:"
+        + raw[:-1]
+        + ',"unused":'
+        + "[" * depth
+        + "0"
+        + "]" * depth
+        + "}"
+        for depth in (600, 1100)
+    ]
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr(
+            "step/output.log",
+            "\n".join(deep_lines + ["Reporting completion of CRU:" + raw]),
+        )
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), str(archive), "--json", "--compact"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    report = json.loads(result.stdout)
+    assert report["archive"]["malformed_cru_lines"] == len(deep_lines)
+    assert report["archive"]["oversized_cru_lines"] == 0
+    assert report["archive"]["process_records"] == 1
+    assert report["rankings"]["python_cpu_total_ms"][0]["label"] == "J / A"

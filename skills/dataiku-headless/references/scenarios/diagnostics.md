@@ -16,7 +16,7 @@ Run `./helpers/scenario_diagnostics.py` against the archive instead of unzipping
 - skips `localconfig.zip` copies of instance and project configuration
 - decompresses `*.gz` logs and opens nested `.zip` archives (for example a job diagnosis inside a step folder)
 - parses CRU completion records from both shapes found in logs: `Reporting completion of CRU:{...}` lines and `{"msgType": "compute-resource-usage-complete", ...}` messages
-- skips CRU start/update records and malformed lines; flags oversized CRU candidates; merges duplicate completion records without double-counting, favouring step-scoped provenance and retaining known values from other copies
+- skips CRU start/update records and malformed or excessively nested lines; flags oversized CRU candidates; merges duplicate completion records without double-counting, favouring step-scoped provenance and retaining known values from other copies
 
 ```bash
 python3 <path-to-this-guide>/helpers/scenario_diagnostics.py DIAGNOSTICS.zip --json
@@ -41,7 +41,7 @@ python3 <path-to-this-guide>/helpers/scenario_diagnostics.py DIAGNOSTICS.zip --j
 - `cpu_total_ms` is `cpuTotalMS`, falling back to documented `userTimeMS + systemTimeMS` (or the legacy `cpuUserTimeMS + cpuSystemTimeMS`). Both fallbacks add documented child user and system time when present. A missing process CPU value makes its activity and step CPU total unknown rather than zero; `cpu_measured_ms` is the subtotal of measured records (null if none), and `cpu_unmeasured_records` counts missing measurements. CPU rankings continue to exclude incomplete totals. Kubernetes consumption requires [cluster-level reporting](https://doc.dataiku.com/dss/latest/operations/compute-resource-usage-reporting.html).
 - `duration_ms` is CRU `endTime - startTime` and is absent when the record carries no end time. Unknown CPU, RAM, or duration values are omitted from that metric's rankings rather than assigned an arbitrary rank. If any process is missing a start or end time, the aggregate duration or span is unknown.
 - `recipe_name`, `recipe_type`, `activity_id`, and `job_id` attribute cost to a Flow object.
-- `command` separates Python interpreters from Java and other processes.
+- Python rankings use the explicit recipe type (`python` or `pyspark`) when available; the command name is a fallback only for missing recipe types. Visual recipes that launch Python are not ranked as Python code recipes.
 
 ## Workflow
 

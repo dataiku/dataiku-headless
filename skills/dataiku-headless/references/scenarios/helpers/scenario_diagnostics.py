@@ -88,12 +88,14 @@ def _clean_str(value: Any) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
-def _normalize_keys(value: Any) -> Any:
-    """Strip surrounding whitespace from dict keys; Dataiku logs emit some."""
+def _normalize_keys(value: Any, depth: int = 0) -> Any:
+    """Strip key whitespace; bound recursion for untrusted log records."""
+    if depth > 128:
+        raise RecursionError("CRU record nesting exceeds 128 levels")
     if isinstance(value, dict):
-        return {str(k).strip(): _normalize_keys(v) for k, v in value.items()}
+        return {str(k).strip(): _normalize_keys(v, depth + 1) for k, v in value.items()}
     if isinstance(value, list):
-        return [_normalize_keys(v) for v in value]
+        return [_normalize_keys(v, depth + 1) for v in value]
     return value
 
 
@@ -181,10 +183,9 @@ def _duration_ms(start: float | None, end: float | None) -> float | None:
 
 
 def _is_python(command: str, recipe_type: str) -> bool:
-    return (
-        "python" in command.lower().rsplit("/", 1)[-1]
-        or recipe_type.lower() == "python"
-    )
+    if recipe_type:
+        return recipe_type.lower() in {"python", "pyspark"}
+    return "python" in command.lower().rsplit("/", 1)[-1]
 
 
 def _build_record(payload: dict, source: str) -> tuple[str, dict]:
@@ -290,18 +291,24 @@ def _parse_cru_lines(
         if len(line) > MAX_LINE_CHARS:
             oversized += 1
             continue
-        obj = _extract_json(line)
-        if obj is None:
-            if (
-                "completion of cru" in lowered
-                or "compute-resource-usage-complete" in lowered
-            ):
-                malformed += 1
+        try:
+            obj = _extract_json(line)
+            if obj is None:
+                if (
+                    "completion of cru" in lowered
+                    or "compute-resource-usage-complete" in lowered
+                ):
+                    malformed += 1
+                continue
+            payload = _cru_payload(obj, line)
+            if payload is None:
+                continue
+            record_id, record = _build_record(payload, source)
+        except RecursionError:
+            # A deeply nested candidate can defeat the JSON decoder or key
+            # normalization well below the line/byte limits. Preserve later records.
+            malformed += 1
             continue
-        payload = _cru_payload(obj, line)
-        if payload is None:
-            continue
-        record_id, record = _build_record(payload, source)
         previous = records.get(record_id)
         records[record_id] = (
             record if previous is None else _merge_duplicate(previous, record)
@@ -661,6 +668,8 @@ def build_report(
         if process["step"] not in entry["steps"]:
             entry["steps"].append(process["step"])
     for entry in activities.values():
+        if entry["recipe_type"]:
+            entry["is_python"] = _is_python("", entry["recipe_type"])
         entry["duration_ms"] = _span_ms(entry)
         _finalize_summary(entry)
     activity_list = list(activities.values())
