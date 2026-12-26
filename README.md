@@ -52,7 +52,9 @@ Your work lives in Dataiku, where you can review and continue it.
   Pipelines running on Automation nodes can write outputs to production
   databases.
 - **Monitor:** review pipeline runs, agent evaluation results, and API service
-  health, and test deployed API endpoints.
+  health, and test deployed API endpoints. Diagnose resource-heavy scenario steps
+  with a [locally analysed diagnostics archive](skills/dataiku-headless/references/scenarios/diagnostics.md)
+  downloaded manually from DSS, using either detailed or compact reports.
 - **Manage and customize your Dataiku environment:** inspect connections, organize projects, manage
   code environments, inspect global tags, develop plugins, and manage users.
 

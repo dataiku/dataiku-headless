@@ -38,6 +38,7 @@ When describing automation to Cobuild, state the intended trigger, work sequence
 5. Use `list_messaging_channels` only when reporter configuration is relevant.
 6. Inspect the project objects a scenario operates on when a requested change affects them.
 7. Route scenario creation, edits, activation, and deletion through `./cobuild.md`.
+8. When the user supplies a downloaded scenario diagnostics archive or asks why a run was slow or resource-heavy, follow `./scenarios/diagnostics.md`.
 
 ## Scenario Run Identification
 
@@ -54,6 +55,7 @@ Keep the ids returned by `run_scenario` so later turns can follow the same execu
 - Managed-folder or export steps: `./managed_folders.md`
 - WebApp steps: `./webapps.md`
 - Active or uncertain job execution: `./jobs.md`
+- Performance triage from a scenario diagnostics archive: `./scenarios/diagnostics.md`
 
 ## Preferred Tools
 
