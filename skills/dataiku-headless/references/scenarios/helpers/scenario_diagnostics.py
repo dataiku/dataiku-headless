@@ -184,7 +184,7 @@ def _duration_ms(start: float | None, end: float | None) -> float | None:
 
 def _is_python(command: str, recipe_type: str) -> bool:
     if recipe_type:
-        return recipe_type.lower() in {"python", "pyspark"}
+        return recipe_type.lower() in {"python", "pyspark", "cpython"}
     return "python" in command.lower().rsplit("/", 1)[-1]
 
 

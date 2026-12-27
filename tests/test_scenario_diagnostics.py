@@ -995,6 +995,7 @@ def test_python_rankings_use_recipe_type_before_command(tmp_path):
         ("visual", "prediction_scoring", "/bin/python", 999),
         ("code", "python", "/bin/java", 50),
         ("spark", "pyspark", "/bin/java", 40),
+        ("cpython", "cpython", "/bin/java", 35),
         ("fallback", "", "/bin/python3", 30),
         ("other", "", "/bin/java", 20),
     )
@@ -1035,9 +1036,10 @@ def test_python_rankings_use_recipe_type_before_command(tmp_path):
     by_label = {entry["label"]: entry for entry in report["activities"]}
     assert by_label["J / visual"]["is_python"] is False
     assert by_label["J / spark"]["is_python"] is True
+    assert by_label["J / cpython"]["is_python"] is True
     assert report["rankings"]["peak_rss_mb"][0] == "J / visual"
     for metric in ("peak_rss_mb", "cpu_total_ms", "duration_ms"):
-        labels = ["J / code", "J / spark", "J / fallback"]
+        labels = ["J / code", "J / spark", "J / cpython", "J / fallback"]
         assert report["rankings"]["python_" + metric] == labels
         assert [
             item["label"] for item in compact_report["rankings"]["python_" + metric]

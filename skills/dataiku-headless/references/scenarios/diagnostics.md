@@ -42,7 +42,7 @@ python3 <path-to-this-guide>/helpers/scenario_diagnostics.py DIAGNOSTICS.zip --j
 - `duration_ms` is CRU `endTime - startTime` and is absent when the record carries no end time. Unknown CPU, RAM, or duration values are omitted from that metric's rankings rather than assigned an arbitrary rank. If any process is missing a start or end time, the aggregate duration or span is unknown.
 - `recipe_name`, `recipe_type`, `activity_id`, and `job_id` attribute cost to a Flow object.
 - Activity and fallback process identities are scoped by `context.projectKey` when available. Missing project metadata remains a separate unknown scope; it is not guessed from another record. Activity summaries include `project_key`, and ranking labels distinguish colliding job/activity or recipe labels across projects.
-- Python rankings use the explicit recipe type (`python` or `pyspark`) when available; the command name is a fallback only for missing recipe types. Visual recipes that launch Python are not ranked as Python code recipes.
+- Python rankings use the explicit recipe type (`python`, `pyspark`, or `cpython`) when available; the command name is a fallback only for missing recipe types. Visual recipes that launch Python are not ranked as Python code recipes.
 
 ## Workflow
 
