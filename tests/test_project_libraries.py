@@ -44,12 +44,21 @@ class _FakeLibraryFolder:
 
 
 class _FakeLibrary:
-    def __init__(self, root: _FakeLibraryFolder, files: dict[str, _FakeLibraryFile]):
+    def __init__(
+        self,
+        root: _FakeLibraryFolder,
+        files: dict[str, _FakeLibraryFile],
+        folders: dict[str, _FakeLibraryFolder] | None = None,
+    ):
         self.root = root
         self._files = files
+        self._folders = folders or {}
 
     def get_file(self, path: str):
         return self._files.get(path)
+
+    def get_folder(self, path: str):
+        return self._folders.get(path)
 
 
 class _FakeProjectGit:
@@ -151,6 +160,48 @@ def test_search_project_library_file_glob(monkeypatch, file_glob, expected_paths
         asyncio.run(
             project_libraries.search_project_library(
                 "PROJ", "target_symbol", FakeContext(), file_glob=file_glob
+            )
+        )
+    )
+    matches = result["matches"]
+    matched_paths = [row[0] for row in matches["rows"]]
+    assert matched_paths == expected_paths
+    assert result["truncated"] is False
+
+
+@pytest.mark.parametrize(
+    ("file_glob", "expected_paths"),
+    [
+        ("python/pkg/*.py", ["/python/pkg/utils.py"]),
+        ("pkg/*.py", []),
+        ("/python/pkg/*.py", ["/python/pkg/utils.py"]),
+        ("*.py", ["/python/pkg/utils.py"]),
+        ("utils.py", ["/python/pkg/utils.py"]),
+    ],
+)
+def test_search_project_library_file_glob_with_scoped_path(
+    monkeypatch, file_glob, expected_paths
+):
+    nested_utils = _FakeLibraryFile("utils.py", "def target_symbol():\n    return 1\n")
+    pkg_folder = _FakeLibraryFolder("pkg", [nested_utils])
+    python_folder = _FakeLibraryFolder("python", [pkg_folder])
+    root = _FakeLibraryFolder("", [python_folder])
+    library = _FakeLibrary(
+        root,
+        {"/python/pkg/utils.py": nested_utils},
+        folders={"/python": python_folder, "/python/pkg": pkg_folder},
+    )
+    client = FakeDSSClient({"PROJ": _FakeLibraryProject(library)})
+    monkeypatch.setattr(project_libraries, "get_dss_client", lambda: client)
+
+    result = json.loads(
+        asyncio.run(
+            project_libraries.search_project_library(
+                "PROJ",
+                "target_symbol",
+                FakeContext(),
+                path="/python",
+                file_glob=file_glob,
             )
         )
     )
