@@ -144,7 +144,7 @@ def _normalize_code_env_settings(settings: dict, patch: dict) -> None:
             code_env.pop("envName", None)
 
 
-def _project_activity(project) -> dict:
+def _latest_project_activity(project) -> dict:
     try:
         timeline = project.get_timeline(item_count=1)
     except Exception:
@@ -231,7 +231,7 @@ async def list_projects(
             columns += ["lastModifiedOn", "lastModifiedBy", "activityAvailable"]
             for project in projects:
                 try:
-                    activity = _project_activity(
+                    activity = _latest_project_activity(
                         client.get_project(project["projectKey"])
                     )
                 except Exception:
@@ -322,7 +322,7 @@ async def get_project_metadata(project_key: str, ctx: Context) -> str:
     def _get() -> dict:
         project = get_dss_client().get_project(project_key)
         metadata = dict(project.get_metadata())
-        metadata.update(_project_activity(project))
+        metadata.update(_latest_project_activity(project))
         return metadata
 
     return compact_json(await run_blocking(_get))
