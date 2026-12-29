@@ -800,6 +800,13 @@ def test_lost_response_is_retained_and_allows_read_only_recovery(environment):
         with pytest.raises(ValueError, match="unknown outcome"):
             await send(allow_edit_project=True)
         assert client.conversation.send_calls == [("do work", True)]
+        client.conversation.error = DataikuException("recovery rejected")
+        failed = await send()
+        assert failed["status"] == "failed"
+        assert await poll(failed["turn_id"]) == failed
+        assert await poll(unknown["turn_id"]) == unknown
+        with pytest.raises(ValueError, match="unknown outcome"):
+            await send(allow_edit_project=True)
         client.conversation.error = None
         recovered = json.loads(
             await cobuild.send_cobuild_message(
@@ -812,6 +819,7 @@ def test_lost_response_is_retained_and_allows_read_only_recovery(environment):
             False,
         )
         assert client.conversation.folder_grants[-1] == []
+        assert (await send(allow_edit_project=True))["status"] == "completed"
 
     run(scenario())
 

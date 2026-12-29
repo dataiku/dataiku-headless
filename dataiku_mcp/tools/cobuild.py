@@ -72,6 +72,7 @@ class _Conversation:
     created_at: str
     client_application: ClientApplication = "dataiku-headless"
     turn: _Turn | None = None
+    uncertain_turn: _Turn | None = None
 
 
 _conversations: dict[str, _Conversation] = {}
@@ -272,9 +273,9 @@ def _require_turn_available(
             f"First call get_cobuild_turn_status with {poll_payload}. "
             f"{_open_in_dss(entry)}"
         )
-    if turn.task.result()["status"] == "outcome_unknown" and not read_only_message:
+    if entry.uncertain_turn is not None and not read_only_message:
         raise ValueError(
-            f"Cobuild turn '{turn.id}' has an unknown outcome because its response "
+            f"Cobuild turn '{entry.uncertain_turn.id}' has an unknown outcome because its response "
             "was not received. Do not resend the instruction. Inspect jobs and saved "
             "assets, then use a read-only BUILD message to request the previous "
             f"outcome. {_open_in_dss(entry)}"
@@ -290,6 +291,8 @@ def _require_turn_available(
 def _require_current_turn(
     conversation_id: str, entry: _Conversation, turn_id: str
 ) -> _Turn:
+    if entry.uncertain_turn is not None and entry.uncertain_turn.id == turn_id:
+        return entry.uncertain_turn
     current_turn = entry.turn
     if current_turn is None:
         raise ValueError(
@@ -345,6 +348,8 @@ def _start_turn(
             response = call()
         except Exception as exc:
             uncertain = isinstance(exc, requests.RequestException)
+            if uncertain and entry.uncertain_turn is None:
+                entry.uncertain_turn = turn
             return {
                 "status": "outcome_unknown" if uncertain else "failed",
                 "conversation_id": conversation_id,
@@ -363,7 +368,10 @@ def _start_turn(
                 "is_confirmation_request": False,
                 "is_question_request": False,
             }
-        return _terminal_turn_result(conversation_id, entry, turn, response)
+        result = _terminal_turn_result(conversation_id, entry, turn, response)
+        if result["status"] == "completed":
+            entry.uncertain_turn = None
+        return result
 
     turn.task = asyncio.create_task(run_cobuild_blocking(run_turn))
     entry.turn = turn
