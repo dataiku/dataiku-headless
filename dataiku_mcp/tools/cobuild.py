@@ -518,7 +518,7 @@ async def send_cobuild_message(
 
     def call():
         entry.sdk_conversation.client = get_dss_client(
-            entry.client_application, timeout=(10, 480)
+            entry.client_application, timeout=(10, 1200)
         )
         if conversation_mode == "PLAN":
             _require_plan_support(entry.sdk_conversation.client)
@@ -595,7 +595,7 @@ async def approve_cobuild_plan(
 
     def call():
         entry.sdk_conversation.client = get_dss_client(
-            entry.client_application, timeout=(10, 480)
+            entry.client_application, timeout=(10, 1200)
         )
         _require_plan_support(entry.sdk_conversation.client)
         return entry.sdk_conversation.approve_plan(
@@ -632,7 +632,7 @@ async def detach_cobuild_plan(conversation_id: str, project_key: ProjectKey) -> 
 
     def call():
         entry.sdk_conversation.client = get_dss_client(
-            entry.client_application, timeout=(10, 480)
+            entry.client_application, timeout=(10, 1200)
         )
         _require_plan_support(entry.sdk_conversation.client)
         entry.sdk_conversation.detach_plan()
@@ -682,7 +682,7 @@ async def answer_cobuild_confirmation(
 
     def call():
         entry.sdk_conversation.client = get_dss_client(
-            entry.client_application, timeout=(10, 480)
+            entry.client_application, timeout=(10, 1200)
         )
         return entry.sdk_conversation.answer_confirmation(choice)
 
@@ -736,7 +736,7 @@ async def answer_cobuild_question(
 
     def call():
         entry.sdk_conversation.client = get_dss_client(
-            entry.client_application, timeout=(10, 480)
+            entry.client_application, timeout=(10, 1200)
         )
         return entry.sdk_conversation.answer_question(
             answers,

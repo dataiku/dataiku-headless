@@ -88,19 +88,21 @@ For example, ask “Using `orders`, create a monthly sales summary by region, wi
 `outcome_unknown` means the reply was lost; Cobuild may still be working. Do not
 replay the request. Check:
 
-- `get_project_timeline`: compare `lastModifiedOn` across observations.
+- `get_project_timeline`: check the latest `lastModifiedOn`.
 - `list_jobs` / `get_job_status`: wait for related Flow jobs to reach a terminal state.
 - Native Visual ML: use `list_ml_analyses` or `get_ml_analysis_summary` for a known
   analysis; wait until both `training` and `guessing` are false. Flow job status
   alone does not cover this training.
 
-Once these checks show no active work and all of them stay unchanged for five
-minutes of observation, send one same-conversation BUILD message with both edit
-grants unset: "Please repeat your last response, including any pending
-question or confirmation. Do not perform additional work." This is a heuristic:
-a new message can interrupt an active run. Restart the five-minute observation
-period whenever any check changes. If a check is unavailable or recovery fails,
-report uncertainty. Verify saved results before reporting completion.
+Recover once these checks show no active work and timestamps/history establish
+at least five minutes without changes as of now. Count inactivity before the
+first check; do not add another five-minute wait. If history cannot establish the
+quiet period, observe until it can, restarting the window on any change. Then
+send one same-conversation BUILD message with both edit grants unset: "Please
+repeat your last response, including any pending question or confirmation. Do not
+perform additional work." This is a heuristic: a new message can interrupt an
+active run. If a check is unavailable or recovery fails, report uncertainty.
+Verify saved results before reporting completion.
 
 ## Preferred Tools
 
