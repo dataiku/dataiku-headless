@@ -144,6 +144,17 @@ def _normalize_code_env_settings(settings: dict, patch: dict) -> None:
             code_env.pop("envName", None)
 
 
+def _project_activity(project) -> dict:
+    try:
+        timeline = project.get_timeline(item_count=1)
+    except Exception:
+        raise RuntimeError("Could not read project timeline activity.") from None
+    return {
+        "lastModifiedOn": timeline.get("lastModifiedOn") or None,
+        "lastModifiedBy": (timeline.get("lastModifiedBy") or {}).get("login"),
+    }
+
+
 @mcp.tool(
     meta=ADMIN_POLICY,
     title="Count Projects",
@@ -177,51 +188,64 @@ async def list_projects(
             description="Case-insensitive substring matched against key, name, and owner."
         ),
     ] = "",
+    include_activity: Annotated[
+        bool,
+        Field(
+            description="Include project-wide timeline activity; one extra read per matching project."
+        ),
+    ] = False,
 ) -> str:
-    """Find projects and their exact keys, owners, and last activity."""
+    """Find projects and their exact keys and owners, optionally with last activity."""
     await ctx.info("Listing Dataiku projects...")
-    raw_projects = await run_blocking(lambda: get_dss_client().list_projects())
-    projects = [
-        {
-            "projectKey": project["projectKey"],
-            "name": project.get("name", ""),
-            "ownerLogin": project.get("ownerLogin", ""),
-            "ownerDisplayName": project.get("ownerDisplayName", ""),
-            "shortDesc": project.get("shortDesc", ""),
-            "lastModifiedOn": project.get("versionTag", {}).get("lastModifiedOn"),
-            "lastModifiedBy": project.get("versionTag", {})
-            .get("lastModifiedBy", {})
-            .get("login", ""),
-        }
-        for project in raw_projects
-    ]
-    if search:
-        q = search.lower()
+
+    def _list() -> dict:
+        client = get_dss_client()
         projects = [
-            project
-            for project in projects
-            if q in project["projectKey"].lower()
-            or q in project["name"].lower()
-            or q in project["ownerLogin"].lower()
-            or q in project["ownerDisplayName"].lower()
-            or q in project["shortDesc"].lower()
+            {
+                "projectKey": project["projectKey"],
+                "name": project.get("name", ""),
+                "ownerLogin": project.get("ownerLogin", ""),
+                "ownerDisplayName": project.get("ownerDisplayName", ""),
+                "shortDesc": project.get("shortDesc", ""),
+            }
+            for project in client.list_projects()
         ]
-    return compact_json(
-        {
-            "projects": columnar(
-                projects,
-                [
-                    "projectKey",
-                    "name",
-                    "ownerLogin",
-                    "ownerDisplayName",
-                    "shortDesc",
-                    "lastModifiedOn",
-                    "lastModifiedBy",
-                ],
-            )
-        }
-    )
+        if search:
+            q = search.lower()
+            projects = [
+                project
+                for project in projects
+                if any(
+                    q in (project[field] or "").lower()
+                    for field in (
+                        "projectKey",
+                        "name",
+                        "ownerLogin",
+                        "ownerDisplayName",
+                        "shortDesc",
+                    )
+                )
+            ]
+        columns = ["projectKey", "name", "ownerLogin", "ownerDisplayName", "shortDesc"]
+        if include_activity:
+            columns += ["lastModifiedOn", "lastModifiedBy", "activityAvailable"]
+            for project in projects:
+                try:
+                    activity = _project_activity(
+                        client.get_project(project["projectKey"])
+                    )
+                except Exception:
+                    # A visible project may not grant permission to read its timeline.
+                    # Unknown activity must never look like confirmed inactivity.
+                    project["activityAvailable"] = False
+                else:
+                    project.update(
+                        activity,
+                        activityAvailable=activity["lastModifiedOn"] is not None,
+                    )
+        return {"projects": columnar(projects, columns)}
+
+    return compact_json(await run_blocking(_list))
 
 
 @mcp.tool(
@@ -291,13 +315,17 @@ async def create_project(
     },
 )
 async def get_project_metadata(project_key: str, ctx: Context) -> str:
-    """Read a project's description, tags, and checklists."""
+    """Read a project's description, tags, checklists, and latest timeline activity."""
     project_key = _require_non_empty_string(project_key, "project_key")
     await ctx.info(f"Fetching metadata for project {project_key}...")
-    metadata = await run_blocking(
-        lambda: get_dss_client().get_project(project_key).get_metadata()
-    )
-    return compact_json(metadata)
+
+    def _get() -> dict:
+        project = get_dss_client().get_project(project_key)
+        metadata = dict(project.get_metadata())
+        metadata.update(_project_activity(project))
+        return metadata
+
+    return compact_json(await run_blocking(_get))
 
 
 @mcp.tool(
