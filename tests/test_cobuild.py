@@ -798,9 +798,7 @@ def test_backend_rejection_does_not_wedge_the_conversation(environment):
         requests.exceptions.JSONDecodeError("sensitive response", "", 0),
     ],
 )
-def test_uncertain_outcome_is_retained_redacted_and_blocks_all_turns(
-    environment, error
-):
+def test_uncertain_outcome_requires_read_only_recovery(environment, error):
     client, _ = environment
     client.conversation.error = error
 
@@ -812,6 +810,7 @@ def test_uncertain_outcome_is_retained_redacted_and_blocks_all_turns(
         assert unknown["project_url"] == PROJECT_URL
         assert "sensitive" not in json.dumps(unknown)
         assert "Do not resend" in unknown["message"]
+        assert "jobs and saved assets" in unknown["message"]
         assert await poll(unknown["turn_id"]) == unknown
 
         listing = json.loads(
@@ -823,7 +822,8 @@ def test_uncertain_outcome_is_retained_redacted_and_blocks_all_turns(
         assert row["current_turn_id"] == unknown["turn_id"]
 
         operations = [
-            lambda: send(),
+            lambda: send(allow_edit_project=True),
+            lambda: send(allow_edit_managed_folder_contents=["folder-1"]),
             lambda: send(conversation_mode="PLAN"),
             lambda: cobuild.approve_cobuild_plan(
                 "conversation-1", "PROJECT", unknown["turn_id"]
@@ -847,6 +847,26 @@ def test_uncertain_outcome_is_retained_redacted_and_blocks_all_turns(
             await cobuild.list_cobuild_skills("conversation-1", "PROJECT")
         )["skills"]
         assert await poll(unknown["turn_id"]) == unknown
+
+        # After inspecting jobs and saved assets, a read-only follow-up preserves
+        # context without replaying the editing instruction or requiring the UI.
+        client.conversation.error = None
+        client.conversation.next_send = Response("Previous work completed")
+        recovered = json.loads(
+            await cobuild.send_cobuild_message(
+                "conversation-1",
+                "PROJECT",
+                "Summarize your previous outcome",
+                Context(),
+            )
+        )
+        assert recovered["status"] == "completed"
+        assert recovered["message"] == "Previous work completed"
+        assert client.conversation.send_calls[-1] == (
+            "Summarize your previous outcome",
+            False,
+        )
+        assert client.conversation.folder_grants[-1] == []
 
     run(scenario())
 

@@ -257,7 +257,9 @@ def _turn_status_payload(
     )
 
 
-def _require_turn_available(conversation_id: str, entry: _Conversation) -> None:
+def _require_turn_available(
+    conversation_id: str, entry: _Conversation, *, read_only_message: bool = False
+) -> None:
     turn = entry.turn
     if turn is None:
         return
@@ -270,13 +272,12 @@ def _require_turn_available(conversation_id: str, entry: _Conversation) -> None:
             f"First call get_cobuild_turn_status with {poll_payload}. "
             f"{_open_in_dss(entry)}"
         )
-    if turn.task.result()["status"] == "outcome_unknown":
+    if turn.task.result()["status"] == "outcome_unknown" and not read_only_message:
         raise ValueError(
             f"Cobuild turn '{turn.id}' has an unknown outcome because its response "
-            "was not received. This retained conversation cannot be continued. "
-            "Do not resend the instruction; inspect saved assets and jobs with read "
-            "tools and confirm execution is idle in the Dataiku UI before starting "
-            f"further Cobuild work. {_open_in_dss(entry)}"
+            "was not received. Do not resend the instruction. Inspect jobs and saved "
+            "assets, then use a read-only BUILD message to request the previous "
+            f"outcome. {_open_in_dss(entry)}"
         )
     if not turn.observed:
         raise ValueError(
@@ -325,8 +326,15 @@ def _require_no_pending_input(conversation_id: str, entry: _Conversation) -> Non
         )
 
 
-def _start_turn(conversation_id: str, entry: _Conversation, check, call) -> _Turn:
-    _require_turn_available(conversation_id, entry)
+def _start_turn(
+    conversation_id: str,
+    entry: _Conversation,
+    check,
+    call,
+    *,
+    read_only_message: bool = False,
+) -> _Turn:
+    _require_turn_available(conversation_id, entry, read_only_message=read_only_message)
 
     check()
     turn = _Turn(uuid.uuid4().hex)
@@ -346,10 +354,11 @@ def _start_turn(conversation_id: str, entry: _Conversation, check, call) -> _Tur
                 "error_type": type(exc).__name__,
                 "message": (
                     "Cobuild's response was not received; work may still be running "
-                    "or may have completed. Do not resend or continue this "
-                    "conversation. Inspect saved assets and jobs with read tools, "
-                    "then confirm execution is idle in the Dataiku UI before "
-                    "starting further Cobuild work."
+                    "or may have completed. Do not resend the instruction. Inspect "
+                    "jobs and saved assets with read tools. If related jobs are "
+                    "still running, wait. Otherwise, send one read-only BUILD "
+                    "message asking for the previous outcome. If that fails, stop "
+                    "and report the uncertainty."
                     if uncertain
                     else str(exc) or type(exc).__name__
                 ),
@@ -522,7 +531,15 @@ async def send_cobuild_message(
             conversation_mode=CobuildConversationMode(conversation_mode),
         )
 
-    turn = _start_turn(conversation_id, entry, check, call)
+    turn = _start_turn(
+        conversation_id,
+        entry,
+        check,
+        call,
+        read_only_message=(
+            conversation_mode == "BUILD" and not allow_edit_project and not folder_ids
+        ),
+    )
     return compact_json(await _wait_for_turn(conversation_id, entry, turn))
 
 

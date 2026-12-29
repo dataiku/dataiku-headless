@@ -87,9 +87,13 @@ the read limit, then restart the server. This is separate from the existing
 240-second inline MCP wait, after which callers poll a pending turn.
 
 If a response is lost, truncated, or replaced by a gateway error (HTTP 408, 502,
-503, or 504), Headless returns `outcome_unknown` and blocks further turns in that
-retained conversation. The agent verifies saved work with read tools; it cannot
-retrieve the missing final reply. Confirm the original execution is idle in the
-Dataiku UI before starting a fresh conversation. Never automatically resend the edit.
+503, or 504), Headless returns `outcome_unknown` and blocks editing, planning,
+approvals, detachment, and answers. The agent inspects job statuses and saved
+assets, waits for related active jobs, then can send one read-only BUILD message
+in the same conversation asking for the previous outcome. No UI check is required.
+This generates a new reply; it does not retrieve the exact missing message.
+Never automatically resend the edit or infer idle state from a timeout or absence
+of jobs. If the follow-up reports busy, requests input, fails, or times out again,
+stop and report the uncertainty rather than repeating recovery requests.
 
 [Back to the README](../README.md)
