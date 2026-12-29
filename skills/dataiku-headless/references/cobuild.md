@@ -94,12 +94,13 @@ replay the request. Check:
   analysis; wait until both `training` and `guessing` are false. Flow job status
   alone does not cover this training.
 
-Once these checks show no active work and `lastModifiedOn` stays unchanged for
-three minutes of observation, send one same-conversation BUILD message with both
-edit grants unset: "Please repeat your last response, including any pending
+Once these checks show no active work and all of them stay unchanged for five
+minutes of observation, send one same-conversation BUILD message with both edit
+grants unset: "Please repeat your last response, including any pending
 question or confirmation. Do not perform additional work." This is a heuristic:
-a new message can interrupt an active run. If a check is unavailable or recovery
-fails, report uncertainty. Verify saved results before reporting completion.
+a new message can interrupt an active run. Restart the five-minute observation
+period whenever any check changes. If a check is unavailable or recovery fails,
+report uncertainty. Verify saved results before reporting completion.
 
 ## Preferred Tools
 
