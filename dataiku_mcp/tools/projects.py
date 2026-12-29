@@ -317,10 +317,11 @@ async def get_project_metadata(project_key: str, ctx: Context) -> str:
         try:
             timeline = project.get_timeline(item_count=1)
         except Exception:
-            raise RuntimeError("Could not read project timeline activity.") from None
+            timeline = {}
         metadata.update(
             lastModifiedOn=timeline.get("lastModifiedOn") or None,
             lastModifiedBy=(timeline.get("lastModifiedBy") or {}).get("login"),
+            activityAvailable=bool(timeline.get("lastModifiedOn")),
         )
         return metadata
 

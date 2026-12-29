@@ -139,18 +139,23 @@ def test_listing_retains_other_projects_when_one_activity_read_fails(client):
     assert "sensitive" not in json.dumps(rows)
 
 
-def test_project_metadata_adds_consistent_timeline_pair_without_mutating_sdk_data(
-    client,
+@pytest.mark.parametrize("activity_available", [True, False])
+def test_project_metadata_preserves_metadata_with_optional_activity(
+    client, activity_available
 ):
-    original = dict(client.projects["ONE"].metadata)
+    project = client.projects["ONE"]
+    original = dict(project.metadata)
+    if not activity_available:
+        project.error = PermissionError("sensitive backend detail")
     result = json.loads(asyncio.run(projects.get_project_metadata("ONE", Context())))
     assert result == {
         **original,
-        "lastModifiedOn": 200,
-        "lastModifiedBy": "asset-editor",
+        "lastModifiedOn": 200 if activity_available else None,
+        "lastModifiedBy": "asset-editor" if activity_available else None,
+        "activityAvailable": activity_available,
     }
-    assert client.projects["ONE"].metadata == original
-    assert client.projects["ONE"].timeline_calls == [1]
+    assert project.metadata == original
+    assert project.timeline_calls == [1]
     assert client.factory_calls == 1
 
 
