@@ -7,7 +7,7 @@ description: Set up Dataiku Headless after plugin installation. Use when the use
 
 Bring a new or broken plugin installation to a verified Dataiku connection. A request to set up Dataiku Headless is not approval to install software: obtain explicit approval immediately before running an installer or update command.
 
-Inspect profiles with `list_instances` and `get_current_instance`, and change them with `configure_instance`. Do not read saved profiles (`stdio-config.json` or legacy `config.json`), `.env` files, or API key/ticket environment values into the conversation, including during troubleshooting.
+Inspect profiles with `list_instances` and `get_current_instance`, and change them with `configure_instance`. Keep credential-bearing profile or `.env` contents and API key/ticket values out of chat, generated source, and tool output, including during troubleshooting. Local authentication code may load credentials within its process without exposing their values.
 
 ## Workflow
 

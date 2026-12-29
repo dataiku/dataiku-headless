@@ -22,7 +22,7 @@ The configured instance type controls which tools are allowed; it does not estab
 ## Shared Operating Rules
 
 1. If the user asks to install, set up, connect, or repair Dataiku Headless, or its MCP tools are unavailable just after installation, read `../dataiku-headless-setup/SKILL.md`. Choose either local stdio or customer-managed HTTP setup and never enable both.
-2. Ensure an instance is configured before instance operations. In local stdio mode, if `get_current_instance` errors or `list_instances` is empty, run `configure_instance` first. Never read credential files or API key/ticket environment values into the conversation; inspect instances through these tools. In HTTP mode, use `list_instances` then `switch_instance`; the instance catalog is platform-managed. Keep the reported `dataiku_version` in context for version-sensitive requests. The required `instance_type` selects dispatch policy; follow the instance-type table rather than applying the Design workflow to every node.
+2. Ensure an instance is configured before instance operations. In local stdio mode, if `get_current_instance` errors or `list_instances` is empty, run `configure_instance` first. Keep API keys and tickets out of chat, generated source, and tool output; inspect instances through these tools. In HTTP mode, use `list_instances` then `switch_instance`; the instance catalog is platform-managed. Keep the reported `dataiku_version` in context for version-sensitive requests. The required `instance_type` selects dispatch policy; follow the instance-type table rather than applying the Design workflow to every node.
 3. Discover project keys and object identifiers through tools; do not invent them.
 4. Read before write. Inspect the current object, flow context, jobs, or run history before changing anything.
 5. Treat the matching reference guide as the source of truth for object-specific concepts, inspection steps, and required references.
@@ -32,7 +32,7 @@ The configured instance type controls which tools are allowed; it does not estab
 9. Keep dataset analysis in Dataiku by default.
 10. Preserve surrounding flow, storage, and operational context unless the user requests a change.
 11. Headless tools and Cobuild capabilities can vary by Dataiku version. If a capability is missing or a tool fails unexpectedly, check the instance's `dataiku_version` against the [Dataiku release notes](https://doc.dataiku.com/dss/latest/release_notes/). Suggest upgrading Dataiku only when the notes confirm that a newer release addresses the issue.
-12. If MCP or Cobuild coverage is insufficient, stop and report the gap rather than falling back to raw Python, `dataikuapi`, or ad hoc REST calls.
+12. If MCP or Cobuild coverage is insufficient, report the gap; do not automatically fall back to raw Python, `dataikuapi`, or ad hoc REST calls. For explicitly requested local API code for instance administration, follow `./references/administration.md`.
 
 ## Default Workflow — Design Node
 

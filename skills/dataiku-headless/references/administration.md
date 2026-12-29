@@ -19,3 +19,15 @@ direct MCP tools. Permissions vary by operation; follow the matching guide.
 | Discover store plugins, manage installed plugins, or prepare their managed code environments | `./administration/plugins.md` |
 | Create, extend, test, or package a Dataiku plugin from local source | `./plugin-development.md` |
 | Inspect global tags, container execution, or Spark configurations | `./administration/general-settings.md` |
+
+## Actions outside tool coverage
+
+Use Headless tools by default. If an instance-level administrative action is not
+covered, explain the gap. Use local API code only when the user explicitly requests
+that approach; this does not authorize bypassing Cobuild for project construction.
+
+For local stdio connections, have the executing process load the selected saved
+profile from the configured settings path. Do not open credential files through
+agent file-reading tools or print their contents. Keep credential values out of
+generated source, tool arguments and results, debug logs, and error output. Return
+only the non-sensitive results needed to verify the requested action.
