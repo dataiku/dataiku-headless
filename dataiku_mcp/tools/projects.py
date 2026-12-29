@@ -330,6 +330,43 @@ async def get_project_metadata(project_key: str, ctx: Context) -> str:
 
 @mcp.tool(
     meta=PROJECT_READ_POLICY,
+    title="Get Project Timeline",
+    annotations={
+        "readOnlyHint": True,
+        "destructiveHint": False,
+        "openWorldHint": False,
+    },
+)
+async def get_project_timeline(
+    project_key: str,
+    ctx: Context,
+    item_count: Annotated[
+        int, Field(ge=1, description="Maximum recent events to return.")
+    ] = 20,
+) -> str:
+    """Inspect project creation, contributors, and recent changes to project assets."""
+    project_key = _require_non_empty_string(project_key, "project_key")
+    await ctx.info(f"Fetching timeline for project {project_key}...")
+    timeline = await run_blocking(
+        lambda: (
+            get_dss_client()
+            .get_project(project_key)
+            .get_timeline(item_count=item_count)
+        )
+    )
+    return compact_json(
+        {
+            **timeline,
+            "items": columnar(
+                timeline.get("items", []),
+                ["time", "user", "action", "objectType", "objectId"],
+            ),
+        }
+    )
+
+
+@mcp.tool(
+    meta=PROJECT_READ_POLICY,
     title="Get Project Variables",
     annotations={
         "readOnlyHint": True,

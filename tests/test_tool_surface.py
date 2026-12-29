@@ -230,6 +230,7 @@ EXPECTED_TOOLS_BY_MODULE = {
             "count_projects",
             "create_project",
             "get_project_metadata",
+            "get_project_timeline",
             "get_project_settings",
             "get_project_variables",
             "list_projects",

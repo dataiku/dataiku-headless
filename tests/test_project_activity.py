@@ -152,3 +152,36 @@ def test_project_metadata_adds_consistent_timeline_pair_without_mutating_sdk_dat
     assert client.projects["ONE"].metadata == original
     assert client.projects["ONE"].timeline_calls == [1]
     assert client.factory_calls == 1
+
+
+def test_project_timeline_returns_summary_and_compact_events(client):
+    timeline = {
+        "createdOn": 100,
+        "createdBy": {"login": "creator"},
+        "lastModifiedOn": 200,
+        "lastModifiedBy": {"login": "editor"},
+        "allContributors": [{"login": "creator"}, {"login": "editor"}],
+        "items": [
+            {
+                "time": 200,
+                "user": "editor",
+                "action": "RECIPE_EDIT",
+                "objectType": "RECIPE",
+                "objectId": "prepare_data",
+                "details": {},
+            }
+        ],
+    }
+    client.projects["ONE"].timeline = timeline
+    for kwargs in ({}, {"item_count": 1}):
+        result = json.loads(
+            asyncio.run(projects.get_project_timeline("ONE", Context(), **kwargs))
+        )
+        assert result == {
+            **{key: value for key, value in timeline.items() if key != "items"},
+            "items": {
+                "columns": ["time", "user", "action", "objectType", "objectId"],
+                "rows": [[200, "editor", "RECIPE_EDIT", "RECIPE", "prepare_data"]],
+            },
+        }
+    assert client.projects["ONE"].timeline_calls == [20, 1]
