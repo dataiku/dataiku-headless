@@ -4,46 +4,49 @@ For harness-specific installation and first-connection steps, choose a guide in
 the [installation index](installation.md). This page covers additional instance,
 credential, and certificate configuration.
 
-Inside a Code Studio, the hosting DSS instance is discovered automatically using
-its injected API ticket. No personal API key or setup popup is needed.
+Inside a Code Studio, the hosting Dataiku instance is discovered automatically
+using its injected API ticket. No personal API key or manual connection setup is
+needed.
 
-The setup page and MCP tools keep API keys and Code Studio tickets out of the
-agent conversation. Reading credential files (saved profiles or `.env`) or key/ticket
-environment values through an agent can expose them in its conversation and logs.
-Use the instance manager for saved credentials.
+The instance management page and MCP tools keep API keys and Code Studio tickets
+out of the agent conversation. Reading credential files (saved profiles or
+`.env`) or key/ticket environment values through an agent can expose them in its
+conversation and logs. Use the instance management page for saved credentials.
 
 ## Manage saved instances
 
-Ask your agent to **Manage Dataiku instances** to reopen the local browser manager.
-You can add, edit, delete, or switch instances and choose a startup default.
-Test the connection when supported, save your changes, and select **Done**.
-Ask the agent to verify the active instance before continuing your work.
+Ask your agent to **Manage Dataiku instances** to open the instance management
+page in your browser. You can add, edit, delete, or switch instances and choose
+a startup default. Test the connection when supported, save your changes, and
+select **Done**. Ask the agent to verify the active instance before continuing
+your work.
 
-Saved credentials stay hidden in the manager. Environment and Code Studio
-instances are read-only.
+Saved credentials stay hidden on the instance management page. Environment and
+Code Studio instances are read-only.
 
 ## HTTPS certificate trust
 
-Dataiku Headless uses the operating system certificate store for
-HTTPS connections, including connection tests in the setup page. Corporate CAs
-trusted on the machine running Dataiku Headless are trusted automatically; no
-CA-bundle environment variable is needed. In a container or remote deployment,
-the CA must be trusted inside that environment.
+Dataiku Headless uses the operating system certificate store for HTTPS
+connections, including connection tests on the instance management page.
+Corporate CAs trusted on the machine running Dataiku Headless are trusted
+automatically; no CA-bundle environment variable is needed. In a container or
+remote deployment, the CA must be trusted inside that environment.
 
 Keep **Skip certificate verification** unchecked. If a saved profile previously
-disabled verification, edit it in the instance manager, uncheck that option, and
-test and save the connection again.
+disabled verification, edit it on the instance management page, uncheck that
+option, and test and save the connection again.
 
 ## Where configuration lives
 
-**Saved profiles.** The setup page stores named instances and a `default_instance`
-in a JSON file with user-only (0600) permissions. Credentials are stored in
-plaintext. Use `--settings-path PATH` to select the file; otherwise, the server uses:
+**Saved profiles.** The instance management page stores named instances and a
+`default_instance` in a JSON file with user-only (0600) permissions. Credentials
+are stored in plaintext. Use `--settings-path PATH` to select the file;
+otherwise, the server uses:
 
 1. An existing `./.dataiku/stdio-config.json` in the server's working directory.
 2. `~/.dataiku/stdio-config.json` otherwise.
 
-Add multiple instances through the setup page or edit the file using
+Add multiple instances through the instance management page or edit the file using
 [`.dataiku/stdio-config.json.example`](../.dataiku/stdio-config.json.example).
 Choose the instance type that matches the work you want to do: `design`,
 `automation`, `deployer`, `govern`, or `agent-management`. A local Deployer on a
@@ -74,7 +77,8 @@ take precedence over profiles with the same name. The explicit target must have
 a different name from `dataiku-from-code-studio` when both exist. Missing required
 credentials or environment types, unsupported types, and duplicate environment names fail startup.
 
-Settings load at startup. Changes through the setup page or instance tools refresh
-the saved profiles immediately; manual file edits and environment changes require a restart.
+Settings load at startup. Changes through the instance management page or
+instance tools refresh the saved profiles immediately; manual file edits and
+environment changes require a restart.
 
 [Back to the README](../README.md)
