@@ -25,7 +25,6 @@ This module intentionally keeps the surface small:
 import ast
 import fnmatch
 import os
-import posixpath
 import re
 from typing import Annotated
 
@@ -385,19 +384,6 @@ async def read_project_library_file(
     return compact_json(await run_blocking(_run))
 
 
-def _matches_file_glob(
-    entry_path: str, file_glob: str, glob_re: re.Pattern[str]
-) -> bool:
-    """Match a library entry path against a compiled ``file_glob`` pattern."""
-    if file_glob.startswith(("/", "*")):
-        target = entry_path
-    elif "/" in file_glob:
-        target = entry_path.lstrip("/")
-    else:
-        target = posixpath.basename(entry_path)
-    return bool(glob_re.match(target))
-
-
 @mcp.tool(
     meta=PROJECT_READ_POLICY,
     title="Search Project Library",
@@ -468,9 +454,7 @@ async def search_project_library(
         ):
             if entry["type"] != "file":
                 continue
-            if glob_re is not None and not _matches_file_glob(
-                entry["path"], file_glob, glob_re
-            ):
+            if glob_re is not None and not glob_re.match(entry["path"]):
                 continue
             file = library.get_file(entry["path"])
             if file is None:
