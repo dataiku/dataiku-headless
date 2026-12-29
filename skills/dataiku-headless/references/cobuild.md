@@ -86,14 +86,20 @@ For example, ask “Using `orders`, create a monthly sales summary by region, wi
 ## Timeout Recovery
 
 `outcome_unknown` means the reply was lost; Cobuild may still be working. Do not
-replay the request. Observe `get_project_metadata` activity and relevant jobs/training;
-use `get_project_timeline` and saved assets for context. Once no related jobs/training
-are active and the timestamp stays unchanged for three minutes of observation, send one
-same-conversation BUILD message with both edit grants unset: "Please repeat your
-last response, including any pending question or confirmation. Do not perform
-additional work." This is a heuristic: a new message can interrupt an active run.
-If activity is unavailable or recovery fails, report uncertainty. Verify results
-before reporting the user's task complete.
+replay the request. Check:
+
+- `get_project_timeline`: compare `lastModifiedOn` across observations.
+- `list_jobs` / `get_job_status`: wait for related Flow jobs to reach a terminal state.
+- Native Visual ML: use `list_ml_analyses` or `get_ml_analysis_summary` for a known
+  analysis; wait until both `training` and `guessing` are false. Flow job status
+  alone does not cover this training.
+
+Once these checks show no active work and `lastModifiedOn` stays unchanged for
+three minutes of observation, send one same-conversation BUILD message with both
+edit grants unset: "Please repeat your last response, including any pending
+question or confirmation. Do not perform additional work." This is a heuristic:
+a new message can interrupt an active run. If a check is unavailable or recovery
+fails, report uncertainty. Verify saved results before reporting completion.
 
 ## Preferred Tools
 
