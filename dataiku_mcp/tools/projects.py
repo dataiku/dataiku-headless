@@ -144,17 +144,6 @@ def _normalize_code_env_settings(settings: dict, patch: dict) -> None:
             code_env.pop("envName", None)
 
 
-def _latest_project_activity(project) -> dict:
-    try:
-        timeline = project.get_timeline(item_count=1)
-    except Exception:
-        raise RuntimeError("Could not read project timeline activity.") from None
-    return {
-        "lastModifiedOn": timeline.get("lastModifiedOn") or None,
-        "lastModifiedBy": (timeline.get("lastModifiedBy") or {}).get("login"),
-    }
-
-
 @mcp.tool(
     meta=ADMIN_POLICY,
     title="Count Projects",
@@ -231,8 +220,8 @@ async def list_projects(
             columns += ["lastModifiedOn", "lastModifiedBy", "activityAvailable"]
             for project in projects:
                 try:
-                    activity = _latest_project_activity(
-                        client.get_project(project["projectKey"])
+                    timeline = client.get_project(project["projectKey"]).get_timeline(
+                        item_count=1
                     )
                 except Exception:
                     # A visible project may not grant permission to read its timeline.
@@ -240,8 +229,11 @@ async def list_projects(
                     project["activityAvailable"] = False
                 else:
                     project.update(
-                        activity,
-                        activityAvailable=activity["lastModifiedOn"] is not None,
+                        lastModifiedOn=timeline.get("lastModifiedOn") or None,
+                        lastModifiedBy=(timeline.get("lastModifiedBy") or {}).get(
+                            "login"
+                        ),
+                        activityAvailable=bool(timeline.get("lastModifiedOn")),
                     )
         return {"projects": columnar(projects, columns)}
 
@@ -322,7 +314,14 @@ async def get_project_metadata(project_key: str, ctx: Context) -> str:
     def _get() -> dict:
         project = get_dss_client().get_project(project_key)
         metadata = dict(project.get_metadata())
-        metadata.update(_latest_project_activity(project))
+        try:
+            timeline = project.get_timeline(item_count=1)
+        except Exception:
+            raise RuntimeError("Could not read project timeline activity.") from None
+        metadata.update(
+            lastModifiedOn=timeline.get("lastModifiedOn") or None,
+            lastModifiedBy=(timeline.get("lastModifiedBy") or {}).get("login"),
+        )
         return metadata
 
     return compact_json(await run_blocking(_get))
