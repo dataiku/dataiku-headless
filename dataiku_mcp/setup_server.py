@@ -34,6 +34,7 @@ from .config import stdio
 from .config.models import InstanceType, StdioConfig, StdioDSSInstanceConfig
 from .operations.handlers.govern import govern_error_text, verified_govern_info
 from .instance_policy import SUPPORTED_DSS_INSTANCE_TYPES
+from .utils.tls import disable_certificate_verification
 
 SESSION_LIFETIME_SECONDS = 10 * 60
 # Govern uses its own SDK client; its profiles are tested like the DSS types.
@@ -206,6 +207,8 @@ def _test_connection(values: dict) -> None:
             internal_ticket=values["api_ticket"],
             no_check_certificate=values["no_check_certificate"],
         )
+        if values["no_check_certificate"]:
+            disable_certificate_verification(client._session)
         client._session.request = partial(client._session.request, timeout=15)
         if values["instance_type"] == "agent-management":
             # Probe Agent Management directly: get_auth_info() creates another

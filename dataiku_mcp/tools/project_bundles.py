@@ -287,3 +287,39 @@ async def publish_project_bundle(
             "deployment_started": False,
         }
     )
+
+
+@mcp.tool(
+    meta=PROJECT_EDIT_POLICY,
+    title="Delete Project Bundle",
+    annotations={
+        "readOnlyHint": False,
+        "destructiveHint": True,
+        "idempotentHint": False,
+        "openWorldHint": False,
+    },
+)
+async def delete_project_bundle(project_key: str, bundle_id: str) -> str:
+    """Delete an exported bundle from a Design project; does not remove copies already published to Deployer."""
+    project_key = require_path_segment(project_key, "project_key")
+    bundle_id = require_path_segment(bundle_id, "bundle_id")
+    instance_name = request.get_pinned_instance().name
+
+    def _run():
+        try:
+            project = get_dss_client().get_project(project_key)
+            project.delete_exported_bundle(bundle_id)
+        except (DataikuException, RequestException):
+            raise RuntimeError(
+                "Bundle deletion could not be verified. Inspect list_project_bundles on this same Design instance before retrying; deletion may have completed. Raw errors are omitted."
+            ) from None
+
+    await run_blocking(_run)
+    return compact_json(
+        {
+            "instance_name": instance_name,
+            "project_key": project_key,
+            "bundle_id": bundle_id,
+            "status": "deleted",
+        }
+    )

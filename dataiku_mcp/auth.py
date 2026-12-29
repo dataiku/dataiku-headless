@@ -23,6 +23,7 @@ from dataikuapi.utils import DataikuException
 
 from .config import http, request
 from .executors import run_blocking
+from .utils.tls import disable_certificate_verification
 
 logger = logging.getLogger("dataiku-mcp")
 
@@ -52,19 +53,23 @@ def get_dss_client(
             api_key=current_instance.api_key,
             extra_headers=extra_headers,
         )
-    client._session.verify = (
-        False
-        if current_instance.no_check_certificate
-        else current_instance.encrypted_rpc_cert_path or True
-    )
+    if current_instance.no_check_certificate:
+        disable_certificate_verification(client._session)
+    else:
+        client._session.verify = current_instance.encrypted_rpc_cert_path or True
     return client
 
 
 def get_agent_management_client() -> dataikuapi.AgentManagementClient:
     """Reuse the pinned DSS transport for Agent Management."""
-    if request.get_pinned_instance().instance_type != "agent-management":
+    instance = request.get_pinned_instance()
+    if instance.instance_type != "agent-management":
         raise ValueError("Select an agent-management profile")
-    return get_dss_client().get_agent_management_client()
+    client = get_dss_client().get_agent_management_client()
+    if instance.no_check_certificate:
+        # The SDK builds a new session that copies verify but not adapters.
+        disable_certificate_verification(client._session)
+    return client
 
 
 def get_govern_client() -> dataikuapi.GovernClient:
@@ -84,11 +89,10 @@ def get_govern_client() -> dataikuapi.GovernClient:
         internal_ticket=instance.api_ticket,
         extra_headers={"X-DKU-Client-Application": "dataiku-headless"},
     )
-    client._session.verify = (
-        False
-        if instance.no_check_certificate
-        else instance.encrypted_rpc_cert_path or True
-    )
+    if instance.no_check_certificate:
+        disable_certificate_verification(client._session)
+    else:
+        client._session.verify = instance.encrypted_rpc_cert_path or True
     return client
 
 

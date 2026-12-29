@@ -124,6 +124,31 @@ _DEPLOYER_OPERATIONS = [
         destructive=True,
     ),
     _deployer(
+        "deployer.delete_deployment",
+        deployer.delete_deployer_deployment,
+        {"deployer_type": "project", "deployment_id": "discovered-deployment"},
+        effect="write",
+        destructive=True,
+    ),
+    _deployer(
+        "deployer.delete_published_version",
+        deployer.delete_deployer_published_version,
+        {
+            "deployer_type": "project",
+            "source_id": "discovered-project",
+            "version": "discovered-bundle",
+        },
+        effect="write",
+        destructive=True,
+    ),
+    _deployer(
+        "deployer.delete_published_item",
+        deployer.delete_deployer_published_item,
+        {"deployer_type": "project", "source_id": "discovered-project"},
+        effect="write",
+        destructive=True,
+    ),
+    _deployer(
         "deployer.run_test_queries",
         deployer.run_deployer_test_queries,
         {

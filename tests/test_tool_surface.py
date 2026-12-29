@@ -49,6 +49,8 @@ EXPECTED_TOOLS_BY_MODULE = {
         {
             "answer_cobuild_confirmation",
             "answer_cobuild_question",
+            "approve_cobuild_plan",
+            "detach_cobuild_plan",
             "get_cobuild_turn_status",
             "list_cobuild_conversations",
             "list_cobuild_skills",
@@ -198,7 +200,12 @@ EXPECTED_TOOLS_BY_MODULE = {
         }
     ),
     "project_bundles": frozenset(
-        {"list_project_bundles", "create_project_bundle", "publish_project_bundle"}
+        {
+            "list_project_bundles",
+            "create_project_bundle",
+            "publish_project_bundle",
+            "delete_project_bundle",
+        }
     ),
     "project_folders": frozenset(
         {

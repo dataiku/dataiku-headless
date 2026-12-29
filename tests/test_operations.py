@@ -217,7 +217,7 @@ def test_operation_ids_are_unique():
 
 
 def test_all_schemas_accept_examples_and_are_closed():
-    assert sum(op.domain == "deployer" for op in OPERATIONS.values()) == 14
+    assert sum(op.domain == "deployer" for op in OPERATIONS.values()) == 17
     for operation in OPERATIONS.values():
         operation.validate(operation.example)
         description = operation.describe()
@@ -235,7 +235,7 @@ def test_search_returns_all_matches_and_preserves_tool_catalog(monkeypatch):
     async def run():
         before = {tool.name for tool in await mcp.list_tools()}
         result = await _call("search_operations", domain="deployer")
-        assert result["total"] == 14
+        assert result["total"] == 17
         assert [op["operation_id"] for op in result["operations"]] == [
             op.operation_id for op in _DEPLOYER_OPERATIONS
         ]
@@ -246,8 +246,10 @@ def test_search_returns_all_matches_and_preserves_tool_catalog(monkeypatch):
             "deployer.create_deployment",
             "deployer.update_deployment",
             "deployer.start_update",
+            "deployer.delete_deployment",
+            "deployer.delete_published_item",
         ]
-        assert writes["total"] == 3
+        assert writes["total"] == 5
         reads = await _call("search_operations", effect="read")
         assert reads["total"] == 10
         assert all(op["effect"] == "read" for op in reads["operations"])

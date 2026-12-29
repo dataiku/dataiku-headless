@@ -17,6 +17,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
+import requests
 
 from dataiku_mcp import auth, setup_server
 from dataiku_mcp.config import request
@@ -40,7 +41,7 @@ def test_govern_client_preserves_pinned_auth_and_certificate(
     monkeypatch.setattr(request, "get_pinned_instance", lambda: instance)
     monkeypatch.setattr(request, "is_http_request", lambda: False)
     captured = {}
-    fake = SimpleNamespace(_session=SimpleNamespace(verify=None))
+    fake = SimpleNamespace(_session=requests.Session())
 
     def create(url, **kwargs):
         captured.update(url=url, **kwargs)

@@ -39,7 +39,7 @@ request description, summarize the behavior changed and list the checks you ran,
 including any checks you could not run and why.
 
 Before a pull request can be merged, you must sign the
-[Contributor License Agreement](.github/cla/CLA.md). The CLA Assistant bot
+[Contributor License Agreement](https://github.com/dataiku/dataiku-headless/blob/main/.github/cla/CLA.md). The CLA Assistant bot
 comments on your first pull request with the exact comment to post; signing
 once covers all later contributions. Bot accounts are exempt.
 
