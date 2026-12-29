@@ -38,7 +38,7 @@ Flow zones organize related Flow items visually. They are useful context when a 
 ## Workflow
 
 1. Use `count_projects` and `list_projects` to discover projects and confirm the exact project key. `list_projects` includes each project's owner and short description; use `search` to narrow by project name, key, owner, or short description. Set `include_activity=true` for timeline-based last-modified details (one extra read per matching project).
-2. For existing-project context, use `get_project_metadata` and `get_project_variables` to inspect metadata and configuration. Metadata remains available when timeline activity is unavailable (`activityAvailable=false`). Use `get_project_timeline` for creation details, contributors, and recent changes (`item_count` defaults to 20).
+2. For existing-project context, use `get_project_metadata` and `get_project_variables` to inspect metadata and configuration. Use `get_project_timeline` for creation details, contributors, and recent changes (`item_count` defaults to 20).
 3. To update project variables, first read them, modify only the requested keys, then pass the complete replacement object to `set_project_variables`.
 4. Use `get_flow_graph` to orient in the Flow when dependencies matter, and `list_flow_zones` when visual organization matters.
 5. Use `get_flow_object_metadata` to inspect metadata for a specific project object.
