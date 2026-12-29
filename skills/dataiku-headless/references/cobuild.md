@@ -90,21 +90,32 @@ may have completed the work. The retained result keeps the conversation/turn IDs
 and sanitized error type. Editing, planning, approvals, detachment, and answers
 remain blocked until a read-only follow-up recovers the conversation context.
 
-1. Stop polling. Do not resend the request, answer old questions/confirmations,
+1. Stop polling `get_cobuild_turn_status`; its retained uncertain result will not
+   recover the reply. Do not resend the request, answer old questions/confirmations,
    or abort work to force a response.
 2. Use read tools to verify saved assets, data, settings, and job statuses against
    the user's requirements. Do not rebuild or mutate assets during verification.
 3. Report what is independently verified and what remains unknown, explicitly
    noting the missing Cobuild reply. Never infer execution or plan milestone
    states from saved outputs alone. No active jobs does not prove Cobuild is idle.
-4. If related jobs are still running, wait for them using `./jobs.md` before
-   continuing. No Dataiku UI inspection is required.
-5. Make one follow-up in the same conversation with a BUILD message and both edit grants unset:
+4. Verify **every requested deliverable is complete**, not merely that objects
+   exist or no jobs are running. Check relevant output data and schemas, saved
+   recipe logic, trained/deployed models and training results, scenario outcomes,
+   dashboard bindings, documentation, and any other requested requirements.
+   Wait for related jobs/training using the relevant guides. If anything remains
+   missing, incomplete, or unverified, **do not send another Cobuild message**.
+   Continue bounded read-only observation of progress or report the uncertainty.
+   No Dataiku UI inspection is required.
+5. Only when all requested work is independently verified complete and no related
+   jobs/training remain active, make one follow-up in the same conversation with
+   a BUILD message and both edit grants unset:
    "Your previous response did not reach me because of a network timeout. Please
    summarize the outcome of your previous turn, including unresolved questions.
    Do not perform additional work." This is a new LLM turn, not retrieval of the
    exact missing response. Inspect it and verify saved results before requesting
    further authorized work; never replay the original editing instruction.
+   A new message can cancel an active Cobuild run even with edit grants unset;
+   verification must precede the follow-up, never follow it as the completion gate.
 6. If the follow-up reports Cobuild is busy, requests input, fails, or also times
    out, stop recovery and report the response or uncertainty with the retained IDs.
    Do not loop through summary requests or automatically answer missing input.

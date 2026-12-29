@@ -811,6 +811,8 @@ def test_uncertain_outcome_requires_read_only_recovery(environment, error):
         assert "sensitive" not in json.dumps(unknown)
         assert "Do not resend" in unknown["message"]
         assert "jobs and saved assets" in unknown["message"]
+        assert "ALL requested deliverables are complete" in unknown["message"]
+        assert "If anything is incomplete or uncertain" in unknown["message"]
         assert await poll(unknown["turn_id"]) == unknown
 
         listing = json.loads(
@@ -848,8 +850,8 @@ def test_uncertain_outcome_requires_read_only_recovery(environment, error):
         )["skills"]
         assert await poll(unknown["turn_id"]) == unknown
 
-        # After inspecting jobs and saved assets, a read-only follow-up preserves
-        # context without replaying the editing instruction or requiring the UI.
+        # The caller has independently verified all requested deliverables are
+        # complete; only then may a read-only follow-up recover the conversation.
         client.conversation.error = None
         client.conversation.next_send = Response("Previous work completed")
         recovered = json.loads(

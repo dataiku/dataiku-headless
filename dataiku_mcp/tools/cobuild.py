@@ -355,10 +355,12 @@ def _start_turn(
                 "message": (
                     "Cobuild's response was not received; work may still be running "
                     "or may have completed. Do not resend the instruction. Inspect "
-                    "jobs and saved assets with read tools. If related jobs are "
-                    "still running, wait. Otherwise, send one read-only BUILD "
-                    "message asking for the previous outcome. If that fails, stop "
-                    "and report the uncertainty."
+                    "jobs and saved assets with read tools. Only after verifying "
+                    "ALL requested deliverables are complete and no related jobs "
+                    "remain active, send one read-only BUILD message asking for "
+                    "the previous outcome. If anything is incomplete or uncertain, "
+                    "do not send another Cobuild message; continue bounded "
+                    "read-only observation or report the uncertainty."
                     if uncertain
                     else str(exc) or type(exc).__name__
                 ),
