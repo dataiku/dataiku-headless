@@ -74,28 +74,4 @@ credentials or environment types, unsupported types, and duplicate environment n
 Settings load at startup. Changes through the setup page or instance tools refresh
 the saved profiles immediately; manual file edits and environment changes require a restart.
 
-## Cobuild response timeouts
-
-Retained Cobuild messages, plan approval/detachment, and question/confirmation
-answers use a **10-second connection timeout** and a **480-second socket-read
-timeout**. The read limit measures socket inactivity, not total execution time.
-It can expire during legitimate long runs and does not cancel work in Dataiku.
-
-This is separate from the existing 240-second inline MCP wait, after which
-callers poll a pending turn.
-
-If a response is lost, truncated, or replaced by a gateway error (HTTP 408, 502,
-503, or 504), Headless returns `outcome_unknown` and blocks editing, planning,
-approvals, detachment, and answers. The agent inspects job statuses and saved
-assets and waits for related active jobs/training. Only after independently
-verifying every requested deliverable is complete may it send one read-only BUILD
-message in the same conversation asking for the previous outcome. Missing,
-incomplete, or unverified results prohibit a follow-up; continue bounded read-only
-observation or report uncertainty. No UI check is required. A new message can
-cancel an active Cobuild run even when project edit grants are unset.
-This generates a new reply; it does not retrieve the exact missing message.
-Never automatically resend the edit or infer idle state from a timeout or absence
-of jobs. If the follow-up reports busy, requests input, fails, or times out again,
-stop and report the uncertainty rather than repeating recovery requests.
-
 [Back to the README](../README.md)

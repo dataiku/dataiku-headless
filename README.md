@@ -92,10 +92,6 @@ skills that guide the assistant through inspection, building, and verification.
 Cobuild handles changes to project logic. You can return to an ongoing Cobuild
 conversation, answer its questions, and review the resulting project.
 
-If Cobuild's network response is lost, Headless reports an uncertain outcome so
-the agent can verify saved work without replaying the edit. See
-[Cobuild response timeouts](docs/connecting-to-dataiku.md#cobuild-response-timeouts).
-
 For detailed workflows, see the [agent skill guide](skills/dataiku-headless/SKILL.md).
 
 If your organization provides a custom Dataiku Headless plugin, follow its

@@ -28,9 +28,8 @@ from dataiku_mcp.config.models import DSSInstance
 @pytest.mark.parametrize("client_application", [None, "dataiku-migrate"])
 @pytest.mark.parametrize("no_check_certificate", [False, True])
 @pytest.mark.parametrize("credential", ["api_key", "api_ticket", "http"])
-@pytest.mark.parametrize("timeout", [None, (10, 480)])
 def test_client_uses_selected_authentication(
-    monkeypatch, credential, no_check_certificate, client_application, timeout
+    monkeypatch, credential, no_check_certificate, client_application
 ):
     instance = DSSInstance(
         name="dev",
@@ -61,7 +60,7 @@ def test_client_uses_selected_authentication(
     arguments = (
         {} if client_application is None else {"client_application": client_application}
     )
-    assert auth.get_dss_client(**arguments, timeout=timeout) is client
+    assert auth.get_dss_client(**arguments) is client
     expected = {
         "api_key": {"api_key": "api-key"},
         "api_ticket": {"internal_ticket": "api-ticket"},
@@ -128,10 +127,7 @@ def test_client_ticket_uses_sdk_ticket_header(monkeypatch):
 
 
 @pytest.mark.parametrize("disabled", [False, True])
-@pytest.mark.parametrize("timeout", [None, (10, 480)])
-def test_client_reuses_certificate_path(
-    monkeypatch, localhost_certificate, disabled, timeout
-):
+def test_client_reuses_certificate_path(monkeypatch, localhost_certificate, disabled):
     pem, _, _ = localhost_certificate
     path = stdio._write_encrypted_rpc_certificate(pem)
     instance = DSSInstance(
@@ -146,7 +142,7 @@ def test_client_reuses_certificate_path(
     monkeypatch.setattr(request, "get_pinned_instance", lambda: instance)
     monkeypatch.setattr(request, "is_http_request", lambda: False)
     for _ in range(2):
-        client = auth.get_dss_client(timeout=timeout)
+        client = auth.get_dss_client()
         assert client._session.verify == (False if disabled else path)
         client._session.close()
 
@@ -205,10 +201,31 @@ def test_client_verifies_local_https(monkeypatch, localhost_certificate, mode):
         thread.join(timeout=3)
 
 
-def test_timeout_applies_only_to_requested_client(monkeypatch):
+@pytest.mark.parametrize("gateway_error", [False, True])
+def test_sdk_timeout_and_gateway_error_do_not_replay_requests(
+    monkeypatch, gateway_error
+):
+    received = []
+    release = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            received.append(self.path)
+            if gateway_error:
+                self.send_response(504)
+                self.end_headers()
+            else:
+                release.wait(3)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
     instance = DSSInstance(
         name="fixture",
-        url="https://example.com",
+        url=f"http://127.0.0.1:{server.server_port}",
         api_key="key",
         source="config",
         instance_type="design",
@@ -216,14 +233,17 @@ def test_timeout_applies_only_to_requested_client(monkeypatch):
     )
     monkeypatch.setattr(request, "get_pinned_instance", lambda: instance)
     monkeypatch.setattr(request, "is_http_request", lambda: False)
-    calls = []
-
-    def send(*args, **kwargs):
-        calls.append(kwargs)
-
-    monkeypatch.setattr(requests.Session, "request", send)
-    ordinary = auth.get_dss_client()
-    bounded = auth.get_dss_client(timeout=(10, 480))
-    ordinary._session.request("GET", instance.url)
-    bounded._session.request("POST", instance.url)
-    assert calls == [{}, {"timeout": (10, 480)}]
+    client = auth.get_dss_client(timeout=(1, 0.1))
+    client._session.trust_env = False
+    try:
+        with pytest.raises(
+            requests.HTTPError if gateway_error else requests.ReadTimeout
+        ):
+            client.get_project("PROJECT").get_timeline(item_count=1)
+        assert len(received) == 1
+    finally:
+        release.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(3)
+        client._session.close()

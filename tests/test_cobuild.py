@@ -786,121 +786,34 @@ def test_backend_rejection_does_not_wedge_the_conversation(environment):
     assert len(client.conversation.send_calls) == 2
 
 
-@pytest.mark.parametrize(
-    "error",
-    [
-        requests.ReadTimeout("sensitive timeout URL and credentials"),
-        requests.ConnectionError("sensitive connection details"),
-        requests.exceptions.ChunkedEncodingError("sensitive truncated response"),
-        requests.exceptions.JSONDecodeError("sensitive response", "", 0),
-    ],
-)
-def test_uncertain_outcome_requires_read_only_recovery(environment, error):
+def test_lost_response_is_retained_and_allows_read_only_recovery(environment):
     client, _ = environment
-    client.conversation.error = error
+    client.conversation.error = requests.ReadTimeout("sensitive response detail")
 
     async def scenario():
         await start()
         unknown = await send(allow_edit_project=True)
         assert unknown["status"] == "outcome_unknown"
-        assert unknown["error_type"] == type(error).__name__
-        assert unknown["project_url"] == PROJECT_URL
+        assert unknown["error_type"] == "ReadTimeout"
         assert "sensitive" not in json.dumps(unknown)
-        assert "Do not resend" in unknown["message"]
-        assert "jobs and saved assets" in unknown["message"]
-        assert "ALL requested deliverables are complete" in unknown["message"]
-        assert "If anything is incomplete or uncertain" in unknown["message"]
         assert await poll(unknown["turn_id"]) == unknown
-
-        listing = json.loads(
-            await cobuild.list_cobuild_conversations("PROJECT", Context())
-        )
-        rows = listing["conversations"]
-        row = dict(zip(rows["columns"], rows["rows"][0]))
-        assert row["current_turn_status"] == "outcome_unknown"
-        assert row["current_turn_id"] == unknown["turn_id"]
-
-        operations = [
-            lambda: send(allow_edit_project=True),
-            lambda: send(allow_edit_managed_folder_contents=["folder-1"]),
-            lambda: send(conversation_mode="PLAN"),
-            lambda: cobuild.approve_cobuild_plan(
-                "conversation-1", "PROJECT", unknown["turn_id"]
-            ),
-            lambda: cobuild.detach_cobuild_plan("conversation-1", "PROJECT"),
-            lambda: answer(unknown["turn_id"]),
-            lambda: answer_question(unknown["turn_id"], ["answer"]),
-        ]
-        for operation in operations:
-            with pytest.raises(ValueError, match="unknown outcome") as blocked:
-                await operation()
-            assert unknown["turn_id"] in str(blocked.value)
+        with pytest.raises(ValueError, match="unknown outcome"):
+            await send(allow_edit_project=True)
         assert client.conversation.send_calls == [("do work", True)]
-        assert not client.conversation.approve_calls
-        assert not client.conversation.detach_calls
-        assert not client.conversation.answer_calls
-        assert not client.conversation.question_answer_calls
-
-        # Direct read-only discovery remains usable and does not clear the barrier.
-        assert json.loads(
-            await cobuild.list_cobuild_skills("conversation-1", "PROJECT")
-        )["skills"]
-        assert await poll(unknown["turn_id"]) == unknown
-
-        # The caller has independently verified all requested deliverables are
-        # complete; only then may a read-only follow-up recover the conversation.
         client.conversation.error = None
-        client.conversation.next_send = Response("Previous work completed")
         recovered = json.loads(
             await cobuild.send_cobuild_message(
-                "conversation-1",
-                "PROJECT",
-                "Summarize your previous outcome",
-                Context(),
+                "conversation-1", "PROJECT", "Repeat your previous response", Context()
             )
         )
         assert recovered["status"] == "completed"
-        assert recovered["message"] == "Previous work completed"
         assert client.conversation.send_calls[-1] == (
-            "Summarize your previous outcome",
+            "Repeat your previous response",
             False,
         )
         assert client.conversation.folder_grants[-1] == []
 
     run(scenario())
-
-
-def test_every_retained_operation_uses_the_bounded_client(environment, monkeypatch):
-    client, _ = environment
-    calls = []
-
-    def bounded(application="dataiku-headless", *, timeout=None):
-        if timeout is not None:
-            calls.append((application, timeout))
-        return client
-
-    monkeypatch.setattr(cobuild, "get_dss_client", bounded)
-    client.conversation.next_send = Response("question", is_question_request=True)
-    client.conversation.next_question_answer = Response(
-        "delete", is_confirmation_request=True
-    )
-
-    async def scenario():
-        await start()
-        question = await send()
-        await poll(question["turn_id"])
-        confirmation = await answer_question(question["turn_id"], ["answer"])
-        await poll(confirmation["turn_id"])
-        await answer(confirmation["turn_id"], "CANCEL")
-        client.conversation.next_send = plan_response("DRAFT", "Fixture")
-        draft = await send(conversation_mode="PLAN")
-        await cobuild.approve_cobuild_plan(
-            "conversation-1", "PROJECT", draft["turn_id"], allow_edit_project=True
-        )
-        await cobuild.detach_cobuild_plan("conversation-1", "PROJECT")
-
-    run(scenario())
-    assert calls == [("dataiku-headless", (10, 480))] * 6
 
 
 def test_turn_status_waits_for_and_returns_the_terminal_result(

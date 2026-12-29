@@ -353,14 +353,10 @@ def _start_turn(
                 "project_url": _project_url(entry),
                 "error_type": type(exc).__name__,
                 "message": (
-                    "Cobuild's response was not received; work may still be running "
-                    "or may have completed. Do not resend the instruction. Inspect "
-                    "jobs and saved assets with read tools. Only after verifying "
-                    "ALL requested deliverables are complete and no related jobs "
-                    "remain active, send one read-only BUILD message asking for "
-                    "the previous outcome. If anything is incomplete or uncertain, "
-                    "do not send another Cobuild message; continue bounded "
-                    "read-only observation or report the uncertainty."
+                    "Cobuild's response was not received; work may still be running. "
+                    "Do not resend the instruction. Follow Timeout Recovery in the "
+                    "Cobuild guide: inspect project activity, jobs and saved assets "
+                    "before requesting the previous response with a read-only BUILD message."
                     if uncertain
                     else str(exc) or type(exc).__name__
                 ),
