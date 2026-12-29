@@ -15,7 +15,6 @@
 """Local stdio configuration from environment variables and profile files."""
 
 import atexit
-import logging
 import os
 import ssl
 import tempfile
@@ -30,8 +29,6 @@ from .models import DSSInstance, InstanceType, StdioConfig, StdioDSSInstanceConf
 
 DEFAULT_SETTINGS_PATH = Path.home() / ".dataiku" / "stdio-config.json"
 
-logger = logging.getLogger("dataiku-mcp")
-
 _settings_path: Path | None = None
 _settings_lock = threading.Lock()
 _config: StdioConfig | None = None
@@ -39,35 +36,10 @@ _environment_instances: list[DSSInstance] = []
 _current_instance: DSSInstance | None = None
 
 
-def _warn_about_ignored_working_directory_settings() -> None:
-    # A profile file in the working directory is not loaded implicitly: a cloned
-    # project could otherwise choose the instances, and the setup page would save
-    # new API keys inside that project. Use --settings-path to select it instead.
-    try:
-        ignored_path = Path.cwd() / ".dataiku" / DEFAULT_SETTINGS_PATH.name
-        if (
-            not ignored_path.exists()
-            or ignored_path.resolve() == DEFAULT_SETTINGS_PATH.resolve()
-        ):
-            return
-    except OSError:
-        return
-    logger.warning(
-        "Ignoring %s: profiles are no longer read from the working directory. "
-        "Move the file to %s or pass --settings-path.",
-        ignored_path,
-        DEFAULT_SETTINGS_PATH,
-    )
-
-
 def set_settings_path(path: Path | None) -> Path:
     """Select the stdio profile file for this server process."""
     global _config, _current_instance, _environment_instances, _settings_path
-    if path is not None:
-        _settings_path = path.expanduser()
-    else:
-        _warn_about_ignored_working_directory_settings()
-        _settings_path = DEFAULT_SETTINGS_PATH
+    _settings_path = path.expanduser() if path is not None else DEFAULT_SETTINGS_PATH
     _config = None
     _environment_instances = []
     _current_instance = None
