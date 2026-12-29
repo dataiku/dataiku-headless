@@ -93,8 +93,12 @@ remain blocked until a read-only follow-up recovers the conversation context.
 1. Stop polling `get_cobuild_turn_status`; its retained uncertain result will not
    recover the reply. Do not resend the request, answer old questions/confirmations,
    or abort work to force a response.
-2. Use read tools to verify saved assets, data, settings, and job statuses against
-   the user's requirements. Do not rebuild or mutate assets during verification.
+2. Use `get_project_metadata` to observe timeline-backed `lastModifiedOn`;
+   use `get_project_timeline` to inspect which assets changed. If
+   `activityAvailable=false`, activity is unknown. Recent changes mean work may
+   still be progressing; a quiet timeline alone does not establish completion.
+   Verify saved assets, data, settings, and job/training statuses against the
+   user's requirements. Do not rebuild or mutate assets during verification.
 3. Report what is independently verified and what remains unknown, explicitly
    noting the missing Cobuild reply. Never infer execution or plan milestone
    states from saved outputs alone. No active jobs does not prove Cobuild is idle.
