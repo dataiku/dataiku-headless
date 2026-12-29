@@ -81,10 +81,8 @@ answers use a **10-second connection timeout** and a **480-second socket-read
 timeout**. The read limit measures socket inactivity, not total execution time.
 It can expire during legitimate long runs and does not cancel work in Dataiku.
 
-Set `DKU_COBUILD_READ_TIMEOUT_SECONDS` to a finite positive number of seconds in
-the MCP server's environment (or the launcher's repository-root `.env`) to change
-the read limit, then restart the server. This is separate from the existing
-240-second inline MCP wait, after which callers poll a pending turn.
+This is separate from the existing 240-second inline MCP wait, after which
+callers poll a pending turn.
 
 If a response is lost, truncated, or replaced by a gateway error (HTTP 408, 502,
 503, or 504), Headless returns `outcome_unknown` and blocks editing, planning,

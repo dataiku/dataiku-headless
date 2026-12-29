@@ -35,7 +35,7 @@ from fastmcp import Context
 from pydantic import Field
 
 from ..instance_policy import PROJECT_EDIT_POLICY
-from ..auth import get_cobuild_client, get_dataiku_version, get_dss_client
+from ..auth import get_dataiku_version, get_dss_client
 from ..config import request
 from ..executors import run_blocking, run_cobuild_blocking
 from ..server import DSS_INDEPENDENT_TOOL_TAG, mcp
@@ -521,7 +521,9 @@ async def send_cobuild_message(
         _require_no_pending_input(conversation_id, entry)
 
     def call():
-        entry.sdk_conversation.client = get_cobuild_client(entry.client_application)
+        entry.sdk_conversation.client = get_dss_client(
+            entry.client_application, timeout=(10, 480)
+        )
         if conversation_mode == "PLAN":
             _require_plan_support(entry.sdk_conversation.client)
         return entry.sdk_conversation.send_message(
@@ -596,7 +598,9 @@ async def approve_cobuild_plan(
             )
 
     def call():
-        entry.sdk_conversation.client = get_cobuild_client(entry.client_application)
+        entry.sdk_conversation.client = get_dss_client(
+            entry.client_application, timeout=(10, 480)
+        )
         _require_plan_support(entry.sdk_conversation.client)
         return entry.sdk_conversation.approve_plan(
             allow_edit_project=allow_edit_project,
@@ -631,7 +635,9 @@ async def detach_cobuild_plan(conversation_id: str, project_key: ProjectKey) -> 
         _require_no_pending_input(conversation_id, entry)
 
     def call():
-        entry.sdk_conversation.client = get_cobuild_client(entry.client_application)
+        entry.sdk_conversation.client = get_dss_client(
+            entry.client_application, timeout=(10, 480)
+        )
         _require_plan_support(entry.sdk_conversation.client)
         entry.sdk_conversation.detach_plan()
 
@@ -679,7 +685,9 @@ async def answer_cobuild_confirmation(
             )
 
     def call():
-        entry.sdk_conversation.client = get_cobuild_client(entry.client_application)
+        entry.sdk_conversation.client = get_dss_client(
+            entry.client_application, timeout=(10, 480)
+        )
         return entry.sdk_conversation.answer_confirmation(choice)
 
     turn = _start_turn(conversation_id, entry, check, call)
@@ -731,7 +739,9 @@ async def answer_cobuild_question(
             )
 
     def call():
-        entry.sdk_conversation.client = get_cobuild_client(entry.client_application)
+        entry.sdk_conversation.client = get_dss_client(
+            entry.client_application, timeout=(10, 480)
+        )
         return entry.sdk_conversation.answer_question(
             answers,
             rejected=rejected,

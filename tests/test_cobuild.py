@@ -172,10 +172,7 @@ def environment(monkeypatch):
     cobuild._conversations.clear()
     active_instance = {"name": "instance-a", "url": "https://a.example.com"}
     client = Client()
-    monkeypatch.setattr(cobuild, "get_dss_client", lambda *_: client)
-    monkeypatch.setattr(
-        cobuild, "get_cobuild_client", lambda *args: cobuild.get_dss_client(*args)
-    )
+    monkeypatch.setattr(cobuild, "get_dss_client", lambda *_, **__: client)
     monkeypatch.setattr(
         request,
         "get_pinned_instance",
@@ -877,11 +874,12 @@ def test_every_retained_operation_uses_the_bounded_client(environment, monkeypat
     client, _ = environment
     calls = []
 
-    def bounded(application):
-        calls.append(application)
+    def bounded(application="dataiku-headless", *, timeout=None):
+        if timeout is not None:
+            calls.append((application, timeout))
         return client
 
-    monkeypatch.setattr(cobuild, "get_cobuild_client", bounded)
+    monkeypatch.setattr(cobuild, "get_dss_client", bounded)
     client.conversation.next_send = Response("question", is_question_request=True)
     client.conversation.next_question_answer = Response(
         "delete", is_confirmation_request=True
@@ -902,7 +900,7 @@ def test_every_retained_operation_uses_the_bounded_client(environment, monkeypat
         await cobuild.detach_cobuild_plan("conversation-1", "PROJECT")
 
     run(scenario())
-    assert calls == ["dataiku-headless"] * 6
+    assert calls == [("dataiku-headless", (10, 480))] * 6
 
 
 def test_turn_status_waits_for_and_returns_the_terminal_result(
@@ -966,7 +964,7 @@ def test_queued_cobuild_turns_are_accepted_with_pollable_ids(environment, monkey
     monkeypatch.setattr(
         cobuild,
         "get_dss_client",
-        lambda *_: (
+        lambda *_, **__: (
             clients[0] if "conversation-1" not in cobuild._conversations else clients[1]
         ),
     )
@@ -1005,7 +1003,7 @@ def test_conversation_calls_keep_the_client_application(
     applications = []
     expected_application = client_application or "dataiku-headless"
 
-    def get_client(application="dataiku-headless"):
+    def get_client(application="dataiku-headless", **kwargs):
         applications.append(application)
         return client
 
@@ -1048,7 +1046,7 @@ def test_conversations_keep_separate_client_applications(environment, monkeypatc
     monkeypatch.setattr(
         cobuild,
         "get_dss_client",
-        lambda application="dataiku-headless": clients[application],
+        lambda application="dataiku-headless", **kwargs: clients[application],
     )
 
     async def scenario():

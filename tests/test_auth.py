@@ -28,9 +28,9 @@ from dataiku_mcp.config.models import DSSInstance
 @pytest.mark.parametrize("client_application", [None, "dataiku-migrate"])
 @pytest.mark.parametrize("no_check_certificate", [False, True])
 @pytest.mark.parametrize("credential", ["api_key", "api_ticket", "http"])
-@pytest.mark.parametrize("factory", [auth.get_dss_client, auth.get_cobuild_client])
+@pytest.mark.parametrize("timeout", [None, (10, 480)])
 def test_client_uses_selected_authentication(
-    monkeypatch, credential, no_check_certificate, client_application, factory
+    monkeypatch, credential, no_check_certificate, client_application, timeout
 ):
     instance = DSSInstance(
         name="dev",
@@ -61,7 +61,7 @@ def test_client_uses_selected_authentication(
     arguments = (
         {} if client_application is None else {"client_application": client_application}
     )
-    assert factory(**arguments) is client
+    assert auth.get_dss_client(**arguments, timeout=timeout) is client
     expected = {
         "api_key": {"api_key": "api-key"},
         "api_ticket": {"internal_ticket": "api-ticket"},
@@ -128,9 +128,9 @@ def test_client_ticket_uses_sdk_ticket_header(monkeypatch):
 
 
 @pytest.mark.parametrize("disabled", [False, True])
-@pytest.mark.parametrize("factory", [auth.get_dss_client, auth.get_cobuild_client])
+@pytest.mark.parametrize("timeout", [None, (10, 480)])
 def test_client_reuses_certificate_path(
-    monkeypatch, localhost_certificate, disabled, factory
+    monkeypatch, localhost_certificate, disabled, timeout
 ):
     pem, _, _ = localhost_certificate
     path = stdio._write_encrypted_rpc_certificate(pem)
@@ -146,7 +146,7 @@ def test_client_reuses_certificate_path(
     monkeypatch.setattr(request, "get_pinned_instance", lambda: instance)
     monkeypatch.setattr(request, "is_http_request", lambda: False)
     for _ in range(2):
-        client = factory()
+        client = auth.get_dss_client(timeout=timeout)
         assert client._session.verify == (False if disabled else path)
         client._session.close()
 
@@ -205,43 +205,25 @@ def test_client_verifies_local_https(monkeypatch, localhost_certificate, mode):
         thread.join(timeout=3)
 
 
-@pytest.mark.parametrize("setting,expected", [(None, 480), ("0.25", 0.25)])
-def test_cobuild_client_bounds_only_its_own_session(monkeypatch, setting, expected):
-    variable = "DKU_COBUILD_READ_TIMEOUT_SECONDS"
-    if setting is None:
-        monkeypatch.delenv(variable, raising=False)
-    else:
-        monkeypatch.setenv(variable, setting)
+def test_timeout_applies_only_to_requested_client(monkeypatch):
+    instance = DSSInstance(
+        name="fixture",
+        url="https://example.com",
+        api_key="key",
+        source="config",
+        instance_type="design",
+        no_check_certificate=False,
+    )
+    monkeypatch.setattr(request, "get_pinned_instance", lambda: instance)
+    monkeypatch.setattr(request, "is_http_request", lambda: False)
     calls = []
-    applications = []
 
-    def get_client(application):
-        applications.append(application)
+    def send(*args, **kwargs):
+        calls.append(kwargs)
 
-        def request(*args, **kwargs):
-            calls.append(kwargs)
-            return SimpleNamespace(status_code=200)
-
-        return SimpleNamespace(_session=SimpleNamespace(request=request))
-
-    monkeypatch.setattr(auth, "get_dss_client", get_client)
-    ordinary = auth.get_dss_client("dataiku-headless")
-    bounded = auth.get_cobuild_client("dataiku-migrate")
-    ordinary._session.request("GET", "https://example.com")
-    bounded._session.request("POST", "https://example.com", timeout=None)
-    assert calls == [{}, {"timeout": (10, expected)}]
-    assert applications == ["dataiku-headless", "dataiku-migrate"]
-
-
-@pytest.mark.parametrize("setting", ["", "0", "-1", "nan", "inf", "1e999", "secret"])
-def test_invalid_cobuild_timeout_fails_before_client_construction(monkeypatch, setting):
-    variable = "DKU_COBUILD_READ_TIMEOUT_SECONDS"
-    monkeypatch.setenv(variable, setting)
-
-    def unexpected_client(*args):
-        pytest.fail("invalid transport configuration must fail before making a client")
-
-    monkeypatch.setattr(auth, "get_dss_client", unexpected_client)
-    with pytest.raises(ValueError, match=variable) as error:
-        auth.get_cobuild_client()
-    assert str(error.value) == f"{variable} must be a finite positive number"
+    monkeypatch.setattr(requests.Session, "request", send)
+    ordinary = auth.get_dss_client()
+    bounded = auth.get_dss_client(timeout=(10, 480))
+    ordinary._session.request("GET", instance.url)
+    bounded._session.request("POST", instance.url)
+    assert calls == [{}, {"timeout": (10, 480)}]

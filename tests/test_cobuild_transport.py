@@ -102,18 +102,16 @@ def test_accepted_post_response_loss_releases_worker_without_replaying(
     )
     monkeypatch.setattr(request, "get_pinned_instance", lambda: instance)
     monkeypatch.setattr(request, "is_http_request", lambda: False)
-    monkeypatch.setenv("DKU_COBUILD_READ_TIMEOUT_SECONDS", "0.2")
     monkeypatch.setattr(cobuild, "_conversations", {})
     original_client = auth.get_dss_client
     clients = []
 
-    def local_client(application="dataiku-headless"):
-        client = original_client(application)
+    def local_client(application="dataiku-headless", *, timeout=None):
+        client = original_client(application, timeout=(10, 0.2) if timeout else None)
         client._session.trust_env = False
         clients.append(client)
         return client
 
-    monkeypatch.setattr(auth, "get_dss_client", local_client)
     monkeypatch.setattr(cobuild, "get_dss_client", local_client)
 
     async def scenario():
