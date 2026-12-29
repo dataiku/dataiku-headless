@@ -10,8 +10,7 @@ its injected API ticket. No personal API key or setup popup is needed.
 The setup page and MCP tools keep API keys and Code Studio tickets out of the
 agent conversation. Reading credential files (saved profiles or `.env`) or key/ticket
 environment values through an agent can expose them in its conversation and logs.
-Use the instance manager for saved credentials. If an API key is exposed, revoke it
-in Dataiku and replace it wherever you configured it.
+Use the instance manager for saved credentials.
 
 ## Manage saved instances
 
