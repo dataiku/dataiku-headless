@@ -1,0 +1,39 @@
+{
+  "name": "dataiku-headless",
+  "displayName": "Dataiku Headless",
+  "version": "0.11.0",
+  "description": "Explore data, build pipelines and AI applications with Dataiku Cobuild, and manage production deployments",
+  "shortDescription": "Build AI and data apps with Dataiku",
+  "setup": {
+    "notice": "Requires uv 0.12.0 or later and network access to your Dataiku instance from your local machine."
+  },
+  "platforms": [
+    "local"
+  ],
+  "author": {
+    "name": "Dataiku"
+  },
+  "homepage": "https://github.com/dataiku/dataiku-headless",
+  "repository": "https://github.com/dataiku/dataiku-headless",
+  "license": "Apache-2.0",
+  "logo": "docs/assets/dataiku-lockup-black.svg",
+  "keywords": [
+    "dataiku",
+    "cobuild"
+  ],
+  "skills": "./skills/",
+  "mcpServers": {
+    "dataiku": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--quiet",
+        "--locked",
+        "--script",
+        "${PLUGIN_ROOT}/runtime/run_mcp.py",
+        "--transport",
+        "stdio"
+      ]
+    }
+  }
+}

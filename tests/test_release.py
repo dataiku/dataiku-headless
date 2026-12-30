@@ -55,6 +55,7 @@ def test_current_release_and_notes(release_tree):
         ".codex-plugin",
         ".cortex-plugin",
         ".cursor-plugin",
+        ".devin-plugin",
         ".github/plugin",
     ],
 )
@@ -68,7 +69,8 @@ def test_reject_manifest_version_drift(release_tree, directory):
 
 
 @pytest.mark.parametrize(
-    "directory", [".antigravity-plugin", ".cursor-plugin", ".github/plugin"]
+    "directory",
+    [".antigravity-plugin", ".cursor-plugin", ".devin-plugin", ".github/plugin"],
 )
 def test_reject_missing_bump_configuration(release_tree, directory):
     path = release_tree / "pyproject.toml"
@@ -87,8 +89,9 @@ def test_reject_marketplace_pin(release_tree, directory):
         HELPERS["validate"](release_tree)
 
 
-def test_reject_missing_github_manifest(release_tree):
-    (release_tree / ".github/plugin/plugin.json").unlink()
+@pytest.mark.parametrize("directory", [".devin-plugin", ".github/plugin"])
+def test_reject_missing_manifest(release_tree, directory):
+    (release_tree / directory / "plugin.json").unlink()
     with pytest.raises(ValueError, match="Missing release manifest"):
         HELPERS["validate"](release_tree)
 
