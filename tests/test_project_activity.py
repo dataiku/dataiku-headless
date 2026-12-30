@@ -162,10 +162,23 @@ def test_project_metadata_preserves_metadata_with_optional_activity(
 def test_project_timeline_returns_summary_and_compact_events(client):
     timeline = {
         "createdOn": 100,
-        "createdBy": {"login": "creator"},
+        "createdBy": {
+            "login": "creator",
+            "displayName": "Creator",
+            "email": "creator@example.com",
+            "sourceType": "LOCAL_NO_AUTH",
+        },
         "lastModifiedOn": 200,
-        "lastModifiedBy": {"login": "editor"},
-        "allContributors": [{"login": "creator"}, {"login": "editor"}],
+        "lastModifiedBy": {
+            "login": "editor",
+            "displayName": "Editor",
+            "email": "editor@example.com",
+            "sourceType": "LOCAL_NO_AUTH",
+        },
+        "allContributors": [
+            {"login": "creator", "email": "creator@example.com"},
+            {"login": "editor", "sourceType": "LOCAL_NO_AUTH"},
+        ],
         "items": [
             {
                 "time": 200,
@@ -178,12 +191,17 @@ def test_project_timeline_returns_summary_and_compact_events(client):
         ],
     }
     client.projects["ONE"].timeline = timeline
-    for kwargs in ({}, {"item_count": 1}):
+    for kwargs, created, modified in (({}, 0, 200), ({"item_count": 1}, 100, 0)):
+        timeline.update(createdOn=created, lastModifiedOn=modified)
         result = json.loads(
             asyncio.run(projects.get_project_timeline("ONE", Context(), **kwargs))
         )
         assert result == {
-            **{key: value for key, value in timeline.items() if key != "items"},
+            "createdOn": created or None,
+            "lastModifiedOn": modified or None,
+            "createdBy": {"login": "creator", "displayName": "Creator"},
+            "lastModifiedBy": {"login": "editor", "displayName": "Editor"},
+            "allContributors": ["creator", "editor"],
             "items": {
                 "columns": ["time", "user", "action", "objectType", "objectId"],
                 "rows": [[200, "editor", "RECIPE_EDIT", "RECIPE", "prepare_data"]],

@@ -354,9 +354,22 @@ async def get_project_timeline(
             .get_timeline(item_count=item_count)
         )
     )
+    summary = {
+        key: timeline.get(key) or None for key in ("createdOn", "lastModifiedOn")
+    }
+    for key in ("createdBy", "lastModifiedBy"):
+        user = timeline.get(key) or {}
+        summary[key] = omit_empty(
+            {"login": user.get("login"), "displayName": user.get("displayName")}
+        )
+    summary["allContributors"] = [
+        user["login"]
+        for user in timeline.get("allContributors", [])
+        if user.get("login")
+    ]
     return compact_json(
         {
-            **timeline,
+            **summary,
             "items": columnar(
                 timeline.get("items", []),
                 ["time", "user", "action", "objectType", "objectId"],
