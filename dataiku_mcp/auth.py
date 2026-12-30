@@ -15,6 +15,7 @@
 """Authentication and Dataiku client creation."""
 
 import logging
+from functools import partial
 from urllib.parse import urlparse
 
 import dataikuapi
@@ -30,6 +31,8 @@ logger = logging.getLogger("dataiku-mcp")
 
 def get_dss_client(
     client_application: str = "dataiku-headless",
+    *,
+    timeout: tuple[float, float] | None = None,
 ) -> dataikuapi.DSSClient:
     """Get a Dataiku API client for the currently active instance."""
     current_instance = request.get_pinned_instance()
@@ -57,6 +60,16 @@ def get_dss_client(
         disable_certificate_verification(client._session)
     else:
         client._session.verify = current_instance.encrypted_rpc_cert_path or True
+    if timeout is not None:
+        client._session.request = partial(client._session.request, timeout=timeout)
+        # Preserve gateway errors before the SDK reduces them to exception text.
+        client._session.hooks["response"].append(
+            lambda response, **_: (
+                response.raise_for_status()
+                if response.status_code in {408, 502, 503, 504}
+                else None
+            )
+        )
     return client
 
 

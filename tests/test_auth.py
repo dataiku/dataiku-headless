@@ -199,3 +199,51 @@ def test_client_verifies_local_https(monkeypatch, localhost_certificate, mode):
         server.shutdown()
         server.server_close()
         thread.join(timeout=3)
+
+
+@pytest.mark.parametrize("gateway_error", [False, True])
+def test_sdk_timeout_and_gateway_error_do_not_replay_requests(
+    monkeypatch, gateway_error
+):
+    received = []
+    release = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            received.append(self.path)
+            if gateway_error:
+                self.send_response(504)
+                self.end_headers()
+            else:
+                release.wait(3)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    instance = DSSInstance(
+        name="fixture",
+        url=f"http://127.0.0.1:{server.server_port}",
+        api_key="key",
+        source="config",
+        instance_type="design",
+        no_check_certificate=False,
+    )
+    monkeypatch.setattr(request, "get_pinned_instance", lambda: instance)
+    monkeypatch.setattr(request, "is_http_request", lambda: False)
+    client = auth.get_dss_client(timeout=(1, 0.1))
+    client._session.trust_env = False
+    try:
+        with pytest.raises(
+            requests.HTTPError if gateway_error else requests.ReadTimeout
+        ):
+            client.get_project("PROJECT").get_timeline(item_count=1)
+        assert len(received) == 1
+    finally:
+        release.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(3)
+        client._session.close()

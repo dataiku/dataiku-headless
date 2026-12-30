@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Annotated, Literal
 
+import requests
 from dataikuapi.dss.cobuild import (
     CobuildConversationMode,
     CobuildPlan,
@@ -71,6 +72,7 @@ class _Conversation:
     created_at: str
     client_application: ClientApplication = "dataiku-headless"
     turn: _Turn | None = None
+    uncertain_turn: _Turn | None = None
 
 
 _conversations: dict[str, _Conversation] = {}
@@ -256,7 +258,9 @@ def _turn_status_payload(
     )
 
 
-def _require_turn_available(conversation_id: str, entry: _Conversation) -> None:
+def _require_turn_available(
+    conversation_id: str, entry: _Conversation, *, read_only_message: bool = False
+) -> None:
     turn = entry.turn
     if turn is None:
         return
@@ -269,6 +273,13 @@ def _require_turn_available(conversation_id: str, entry: _Conversation) -> None:
             f"First call get_cobuild_turn_status with {poll_payload}. "
             f"{_open_in_dss(entry)}"
         )
+    if entry.uncertain_turn is not None and not read_only_message:
+        raise ValueError(
+            f"Cobuild turn '{entry.uncertain_turn.id}' has an unknown outcome because its response "
+            "was not received. Do not resend the instruction. Inspect jobs and saved "
+            "assets, then use a read-only BUILD message to request the previous "
+            f"outcome. {_open_in_dss(entry)}"
+        )
     if not turn.observed:
         raise ValueError(
             f"Cannot start a new Cobuild turn: current turn '{turn.id}' has a "
@@ -280,6 +291,8 @@ def _require_turn_available(conversation_id: str, entry: _Conversation) -> None:
 def _require_current_turn(
     conversation_id: str, entry: _Conversation, turn_id: str
 ) -> _Turn:
+    if entry.uncertain_turn is not None and entry.uncertain_turn.id == turn_id:
+        return entry.uncertain_turn
     current_turn = entry.turn
     if current_turn is None:
         raise ValueError(
@@ -316,8 +329,15 @@ def _require_no_pending_input(conversation_id: str, entry: _Conversation) -> Non
         )
 
 
-def _start_turn(conversation_id: str, entry: _Conversation, check, call) -> _Turn:
-    _require_turn_available(conversation_id, entry)
+def _start_turn(
+    conversation_id: str,
+    entry: _Conversation,
+    check,
+    call,
+    *,
+    read_only_message: bool = False,
+) -> _Turn:
+    _require_turn_available(conversation_id, entry, read_only_message=read_only_message)
 
     check()
     turn = _Turn(uuid.uuid4().hex)
@@ -327,18 +347,31 @@ def _start_turn(conversation_id: str, entry: _Conversation, check, call) -> _Tur
         try:
             response = call()
         except Exception as exc:
+            uncertain = isinstance(exc, requests.RequestException)
+            if uncertain and entry.uncertain_turn is None:
+                entry.uncertain_turn = turn
             return {
-                "status": "failed",
+                "status": "outcome_unknown" if uncertain else "failed",
                 "conversation_id": conversation_id,
                 "turn_id": turn.id,
                 "project_key": entry.project_key,
                 "project_url": _project_url(entry),
                 "error_type": type(exc).__name__,
-                "message": str(exc) or type(exc).__name__,
+                "message": (
+                    "Cobuild's response was not received; work may still be running. "
+                    "Do not resend the instruction. Follow Timeout Recovery in the "
+                    "Cobuild guide: inspect project activity, jobs and saved assets "
+                    "before requesting the previous response with a read-only BUILD message."
+                    if uncertain
+                    else str(exc) or type(exc).__name__
+                ),
                 "is_confirmation_request": False,
                 "is_question_request": False,
             }
-        return _terminal_turn_result(conversation_id, entry, turn, response)
+        result = _terminal_turn_result(conversation_id, entry, turn, response)
+        if result["status"] == "completed":
+            entry.uncertain_turn = None
+        return result
 
     turn.task = asyncio.create_task(run_cobuild_blocking(run_turn))
     entry.turn = turn
@@ -492,7 +525,9 @@ async def send_cobuild_message(
         _require_no_pending_input(conversation_id, entry)
 
     def call():
-        entry.sdk_conversation.client = get_dss_client(entry.client_application)
+        entry.sdk_conversation.client = get_dss_client(
+            entry.client_application, timeout=(10, 1200)
+        )
         if conversation_mode == "PLAN":
             _require_plan_support(entry.sdk_conversation.client)
         return entry.sdk_conversation.send_message(
@@ -504,7 +539,15 @@ async def send_cobuild_message(
             conversation_mode=CobuildConversationMode(conversation_mode),
         )
 
-    turn = _start_turn(conversation_id, entry, check, call)
+    turn = _start_turn(
+        conversation_id,
+        entry,
+        check,
+        call,
+        read_only_message=(
+            conversation_mode == "BUILD" and not allow_edit_project and not folder_ids
+        ),
+    )
     return compact_json(await _wait_for_turn(conversation_id, entry, turn))
 
 
@@ -559,7 +602,9 @@ async def approve_cobuild_plan(
             )
 
     def call():
-        entry.sdk_conversation.client = get_dss_client(entry.client_application)
+        entry.sdk_conversation.client = get_dss_client(
+            entry.client_application, timeout=(10, 1200)
+        )
         _require_plan_support(entry.sdk_conversation.client)
         return entry.sdk_conversation.approve_plan(
             allow_edit_project=allow_edit_project,
@@ -594,7 +639,9 @@ async def detach_cobuild_plan(conversation_id: str, project_key: ProjectKey) -> 
         _require_no_pending_input(conversation_id, entry)
 
     def call():
-        entry.sdk_conversation.client = get_dss_client(entry.client_application)
+        entry.sdk_conversation.client = get_dss_client(
+            entry.client_application, timeout=(10, 1200)
+        )
         _require_plan_support(entry.sdk_conversation.client)
         entry.sdk_conversation.detach_plan()
 
@@ -642,7 +689,9 @@ async def answer_cobuild_confirmation(
             )
 
     def call():
-        entry.sdk_conversation.client = get_dss_client(entry.client_application)
+        entry.sdk_conversation.client = get_dss_client(
+            entry.client_application, timeout=(10, 1200)
+        )
         return entry.sdk_conversation.answer_confirmation(choice)
 
     turn = _start_turn(conversation_id, entry, check, call)
@@ -694,7 +743,9 @@ async def answer_cobuild_question(
             )
 
     def call():
-        entry.sdk_conversation.client = get_dss_client(entry.client_application)
+        entry.sdk_conversation.client = get_dss_client(
+            entry.client_application, timeout=(10, 1200)
+        )
         return entry.sdk_conversation.answer_question(
             answers,
             rejected=rejected,
@@ -726,7 +777,7 @@ async def get_cobuild_turn_status(
     turn_id: str,
     ctx: Context,
 ) -> str:
-    """Wait for or recover a retained turn's result, and inspect it before answering."""
+    """Wait for a retained turn's result, including uncertain transport outcomes."""
     conversation_id = _require_non_empty_string(conversation_id, "conversation_id")
     project_key = _require_non_empty_string(project_key, "project_key")
     turn_id = _require_non_empty_string(turn_id, "turn_id")

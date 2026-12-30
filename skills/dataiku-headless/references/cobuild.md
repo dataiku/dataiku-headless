@@ -44,7 +44,7 @@ Do not use this guide when:
 3. Reuse a known `conversation_id` only with its matching `project_key`. For a requested continuation without an available ID, use `list_cobuild_conversations` to rediscover it.
 4. Start a conversation with `start_cobuild_conversation` only when no existing conversation applies. Keep the default `client_application` unless the calling workflow names another value.
 5. Send the grounded request through `send_cobuild_message` with `conversation_id` and `project_key`. Omit `conversation_mode` for the default `"BUILD"`; see Optional Plan Mode below. Set `allow_edit_project=true` only for authorized changes; it defaults to `false`.
-6. A message, confirmation answer, or question answer waits for up to 240 seconds by default. If it returns `status=queued` or `status=in_progress`, keep calling `get_cobuild_turn_status` with its exact `turn_id` until it returns a terminal result; never resend the instruction. Cobuild has a finite server-side timeout, so this polling does not continue indefinitely.
+6. A message, confirmation answer, or question answer waits for up to 240 seconds by default. If it returns `status=queued` or `status=in_progress`, keep calling `get_cobuild_turn_status` with its exact `turn_id` until it returns a terminal result; never resend the instruction. For `outcome_unknown`, follow Timeout Recovery below.
 7. If an interrupted call loses its response, use `list_cobuild_conversations` to recover the conversation's `current_turn_id`. When it is present, call `get_cobuild_turn_status` before doing anything else; when it is absent, a new message may be sent.
 8. Independent work may continue while a turn is pending. Retain its `conversation_id` and `turn_id`, then poll again after each bounded unit of independent work and before any dependent action or completion report.
 9. Retain the returned `conversation_id` for follow-up work.
@@ -76,12 +76,33 @@ Treat Cobuild as the Dataiku implementation expert. Convey intent and evidence, 
 - State the outcome or question, relevant object names, inputs, expected outputs, and constraints in plain language. For edits, identify behavior to preserve.
 - Preserve explicit user requirements, including names, formats, and implementation choices. Otherwise leave recipe types, intermediate assets, formulas, processors, engines, and configuration fields to Cobuild. Add technical instructions only for verified constraints, explaining why; if specifying a recipe type, prefer visual unless the user requests code.
 - Separate observations from hypotheses. Raw settings may be inactive or mode-dependent; ask Cobuild to assess uncertain behavior and reassess assumptions when its findings conflict with them.
-- Keep each turn focused on one outcome, which may span several assets. Split large work into meaningful milestones. After a timeout, inspect saved state and request only remaining work.
+- Keep each turn focused on one outcome, which may span several assets. Split large work into meaningful milestones. After a confirmed failed run, inspect saved state and request only remaining work.
 - Verify through direct reads (for example `./datasets.md` or `./dashboards.md`), rather than Cobuild's own report. For library source, give the destination path chosen per `./project-libraries.md`.
 - For a requested Dataiku Agent Skill, use a `name` returned by `list_cobuild_skills` in `skills`; selection applies to one message. Creating a skill alone does not make it selectable in Cobuild.
 - Leave `intelligence_level` unset for Dataiku defaults; specify it only when requested and supported.
 
 For example, ask “Using `orders`, create a monthly sales summary by region, with total revenue and order count,” rather than prescribing Prepare and Group recipes, intermediate datasets, and formulas. Object names here are illustrative; discover actual names.
+
+## Timeout Recovery
+
+`outcome_unknown` means the reply was lost; Cobuild may still be working. Do not
+replay the request. Check:
+
+- `get_project_timeline`: check the latest `lastModifiedOn`.
+- `list_jobs` / `get_job_status`: wait for related Flow jobs to reach a terminal state.
+- Native Visual ML: use `list_ml_analyses` or `get_ml_analysis_summary` for a known
+  analysis; wait until both `training` and `guessing` are false. Flow job status
+  alone does not cover this training.
+
+Recover once these checks show no active work and timestamps/history establish
+at least five minutes without changes as of now. Count inactivity before the
+first check; do not add another five-minute wait. If history cannot establish the
+quiet period, observe until it can, restarting the window on any change. Then
+send one same-conversation BUILD message with both edit grants unset: "Please
+repeat your last response, including any pending question or confirmation. Do not
+perform additional work." This is a heuristic: a new message can interrupt an
+active run. If a check is unavailable or recovery fails, report uncertainty.
+Verify saved results before reporting completion.
 
 ## Preferred Tools
 

@@ -21,7 +21,9 @@ import threading
 from types import SimpleNamespace
 
 import pytest
+import requests
 from dataikuapi.dss.cobuild import CobuildAssistantResponse, CobuildConversationMode
+from dataikuapi.utils import DataikuException
 from dataiku_mcp.config import request
 from dataiku_mcp.tools import cobuild
 
@@ -170,7 +172,7 @@ def environment(monkeypatch):
     cobuild._conversations.clear()
     active_instance = {"name": "instance-a", "url": "https://a.example.com"}
     client = Client()
-    monkeypatch.setattr(cobuild, "get_dss_client", lambda *_: client)
+    monkeypatch.setattr(cobuild, "get_dss_client", lambda *_, **__: client)
     monkeypatch.setattr(
         request,
         "get_pinned_instance",
@@ -765,9 +767,9 @@ def test_timeout_retains_one_turn_until_its_result_is_polled(environment, monkey
     ]
 
 
-def test_sdk_exception_does_not_wedge_the_conversation(environment):
+def test_backend_rejection_does_not_wedge_the_conversation(environment):
     client, _ = environment
-    client.conversation.error = ConnectionError("connection failed")
+    client.conversation.error = DataikuException("request rejected")
 
     async def scenario():
         await start()
@@ -782,6 +784,44 @@ def test_sdk_exception_does_not_wedge_the_conversation(environment):
 
     run(scenario())
     assert len(client.conversation.send_calls) == 2
+
+
+def test_lost_response_is_retained_and_allows_read_only_recovery(environment):
+    client, _ = environment
+    client.conversation.error = requests.ReadTimeout("sensitive response detail")
+
+    async def scenario():
+        await start()
+        unknown = await send(allow_edit_project=True)
+        assert unknown["status"] == "outcome_unknown"
+        assert unknown["error_type"] == "ReadTimeout"
+        assert "sensitive" not in json.dumps(unknown)
+        assert await poll(unknown["turn_id"]) == unknown
+        with pytest.raises(ValueError, match="unknown outcome"):
+            await send(allow_edit_project=True)
+        assert client.conversation.send_calls == [("do work", True)]
+        client.conversation.error = DataikuException("recovery rejected")
+        failed = await send()
+        assert failed["status"] == "failed"
+        assert await poll(failed["turn_id"]) == failed
+        assert await poll(unknown["turn_id"]) == unknown
+        with pytest.raises(ValueError, match="unknown outcome"):
+            await send(allow_edit_project=True)
+        client.conversation.error = None
+        recovered = json.loads(
+            await cobuild.send_cobuild_message(
+                "conversation-1", "PROJECT", "Repeat your previous response", Context()
+            )
+        )
+        assert recovered["status"] == "completed"
+        assert client.conversation.send_calls[-1] == (
+            "Repeat your previous response",
+            False,
+        )
+        assert client.conversation.folder_grants[-1] == []
+        assert (await send(allow_edit_project=True))["status"] == "completed"
+
+    run(scenario())
 
 
 def test_turn_status_waits_for_and_returns_the_terminal_result(
@@ -845,7 +885,7 @@ def test_queued_cobuild_turns_are_accepted_with_pollable_ids(environment, monkey
     monkeypatch.setattr(
         cobuild,
         "get_dss_client",
-        lambda *_: (
+        lambda *_, **__: (
             clients[0] if "conversation-1" not in cobuild._conversations else clients[1]
         ),
     )
@@ -884,7 +924,7 @@ def test_conversation_calls_keep_the_client_application(
     applications = []
     expected_application = client_application or "dataiku-headless"
 
-    def get_client(application="dataiku-headless"):
+    def get_client(application="dataiku-headless", **kwargs):
         applications.append(application)
         return client
 
@@ -927,7 +967,7 @@ def test_conversations_keep_separate_client_applications(environment, monkeypatc
     monkeypatch.setattr(
         cobuild,
         "get_dss_client",
-        lambda application="dataiku-headless": clients[application],
+        lambda application="dataiku-headless", **kwargs: clients[application],
     )
 
     async def scenario():
@@ -1026,7 +1066,7 @@ def test_every_payload_carries_the_project_url(environment, monkeypatch):
 
 def test_failed_turn_payload_carries_the_project_url(environment):
     client, _ = environment
-    client.conversation.error = ConnectionError("connection failed")
+    client.conversation.error = DataikuException("request rejected")
 
     async def scenario():
         await start()
