@@ -7,6 +7,8 @@ description: Set up Dataiku Headless after plugin installation. Use when the use
 
 Bring a new or broken plugin installation to a verified Dataiku connection. A request to set up Dataiku Headless is not approval to install software: obtain explicit approval immediately before running an installer or update command.
 
+Inspect profiles with `list_instances` and `get_current_instance`, and change them with `configure_instance`. Keep credential-bearing profile or `.env` contents and API key/ticket values out of chat, generated source, and tool output, including during troubleshooting. Do not open Dataiku credential files through agent file-reading tools or print their contents through shell commands.
+
 ## Workflow
 
 1. First run `list_instances`. If it succeeds, the local plugin and runtime are already available; skip directly to instance configuration and verification below (step 8).
