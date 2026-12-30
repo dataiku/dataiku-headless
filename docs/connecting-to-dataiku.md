@@ -35,10 +35,8 @@ test and save the connection again.
 
 **Saved profiles.** The setup page stores named instances and a `default_instance`
 in a JSON file with user-only (0600) permissions. Credentials are stored in
-plaintext. Use `--settings-path PATH` to select the file; otherwise, the server uses:
-
-1. An existing `./.dataiku/stdio-config.json` in the server's working directory.
-2. `~/.dataiku/stdio-config.json` otherwise.
+plaintext. The server uses `~/.dataiku/stdio-config.json` unless you select another
+file with `--settings-path PATH`.
 
 Add multiple instances through the setup page or edit the file using
 [`.dataiku/stdio-config.json.example`](https://github.com/dataiku/dataiku-headless/blob/main/.dataiku/stdio-config.json.example).
