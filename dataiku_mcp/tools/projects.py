@@ -177,51 +177,67 @@ async def list_projects(
             description="Case-insensitive substring matched against key, name, and owner."
         ),
     ] = "",
+    include_activity: Annotated[
+        bool,
+        Field(
+            description="Include project-wide timeline activity; one extra read per matching project."
+        ),
+    ] = False,
 ) -> str:
-    """Find projects and their exact keys, owners, and last activity."""
+    """Find projects and their exact keys and owners, optionally with last activity."""
     await ctx.info("Listing Dataiku projects...")
-    raw_projects = await run_blocking(lambda: get_dss_client().list_projects())
-    projects = [
-        {
-            "projectKey": project["projectKey"],
-            "name": project.get("name", ""),
-            "ownerLogin": project.get("ownerLogin", ""),
-            "ownerDisplayName": project.get("ownerDisplayName", ""),
-            "shortDesc": project.get("shortDesc", ""),
-            "lastModifiedOn": project.get("versionTag", {}).get("lastModifiedOn"),
-            "lastModifiedBy": project.get("versionTag", {})
-            .get("lastModifiedBy", {})
-            .get("login", ""),
-        }
-        for project in raw_projects
-    ]
-    if search:
-        q = search.lower()
+
+    def _list() -> dict:
+        client = get_dss_client()
         projects = [
-            project
-            for project in projects
-            if q in project["projectKey"].lower()
-            or q in project["name"].lower()
-            or q in project["ownerLogin"].lower()
-            or q in project["ownerDisplayName"].lower()
-            or q in project["shortDesc"].lower()
+            {
+                "projectKey": project["projectKey"],
+                "name": project.get("name", ""),
+                "ownerLogin": project.get("ownerLogin", ""),
+                "ownerDisplayName": project.get("ownerDisplayName", ""),
+                "shortDesc": project.get("shortDesc", ""),
+            }
+            for project in client.list_projects()
         ]
-    return compact_json(
-        {
-            "projects": columnar(
-                projects,
-                [
-                    "projectKey",
-                    "name",
-                    "ownerLogin",
-                    "ownerDisplayName",
-                    "shortDesc",
-                    "lastModifiedOn",
-                    "lastModifiedBy",
-                ],
-            )
-        }
-    )
+        if search:
+            q = search.lower()
+            projects = [
+                project
+                for project in projects
+                if any(
+                    q in (project[field] or "").lower()
+                    for field in (
+                        "projectKey",
+                        "name",
+                        "ownerLogin",
+                        "ownerDisplayName",
+                        "shortDesc",
+                    )
+                )
+            ]
+        columns = ["projectKey", "name", "ownerLogin", "ownerDisplayName", "shortDesc"]
+        if include_activity:
+            columns += ["lastModifiedOn", "lastModifiedBy", "activityAvailable"]
+            for project in projects:
+                try:
+                    timeline = client.get_project(project["projectKey"]).get_timeline(
+                        item_count=1
+                    )
+                except Exception:
+                    # A visible project may not grant permission to read its timeline.
+                    # Unknown activity must never look like confirmed inactivity.
+                    project["activityAvailable"] = False
+                else:
+                    project.update(
+                        lastModifiedOn=timeline.get("lastModifiedOn") or None,
+                        lastModifiedBy=(timeline.get("lastModifiedBy") or {}).get(
+                            "login"
+                        ),
+                        activityAvailable=bool(timeline.get("lastModifiedOn")),
+                    )
+        return {"projects": columnar(projects, columns)}
+
+    return compact_json(await run_blocking(_list))
 
 
 @mcp.tool(
@@ -291,13 +307,75 @@ async def create_project(
     },
 )
 async def get_project_metadata(project_key: str, ctx: Context) -> str:
-    """Read a project's description, tags, and checklists."""
+    """Read a project's description, tags, checklists, and latest timeline activity."""
     project_key = _require_non_empty_string(project_key, "project_key")
     await ctx.info(f"Fetching metadata for project {project_key}...")
-    metadata = await run_blocking(
-        lambda: get_dss_client().get_project(project_key).get_metadata()
+
+    def _get() -> dict:
+        project = get_dss_client().get_project(project_key)
+        metadata = dict(project.get_metadata())
+        try:
+            timeline = project.get_timeline(item_count=1)
+        except Exception:
+            timeline = {}
+        metadata.update(
+            lastModifiedOn=timeline.get("lastModifiedOn") or None,
+            lastModifiedBy=(timeline.get("lastModifiedBy") or {}).get("login"),
+            activityAvailable=bool(timeline.get("lastModifiedOn")),
+        )
+        return metadata
+
+    return compact_json(await run_blocking(_get))
+
+
+@mcp.tool(
+    meta=PROJECT_READ_POLICY,
+    title="Get Project Timeline",
+    annotations={
+        "readOnlyHint": True,
+        "destructiveHint": False,
+        "openWorldHint": False,
+    },
+)
+async def get_project_timeline(
+    project_key: str,
+    ctx: Context,
+    item_count: Annotated[
+        int, Field(ge=1, description="Maximum recent events to return.")
+    ] = 20,
+) -> str:
+    """Inspect project creation, contributors, and recent changes to project assets."""
+    project_key = _require_non_empty_string(project_key, "project_key")
+    await ctx.info(f"Fetching timeline for project {project_key}...")
+    timeline = await run_blocking(
+        lambda: (
+            get_dss_client()
+            .get_project(project_key)
+            .get_timeline(item_count=item_count)
+        )
     )
-    return compact_json(metadata)
+    summary = {
+        key: timeline.get(key) or None for key in ("createdOn", "lastModifiedOn")
+    }
+    for key in ("createdBy", "lastModifiedBy"):
+        user = timeline.get(key) or {}
+        summary[key] = omit_empty(
+            {"login": user.get("login"), "displayName": user.get("displayName")}
+        )
+    summary["allContributors"] = [
+        user["login"]
+        for user in timeline.get("allContributors", [])
+        if user.get("login")
+    ]
+    return compact_json(
+        {
+            **summary,
+            "items": columnar(
+                timeline.get("items", []),
+                ["time", "user", "action", "objectType", "objectId"],
+            ),
+        }
+    )
 
 
 @mcp.tool(

@@ -65,6 +65,7 @@ these environments from your assistant.
 Once connected, use your own project and dataset names in requests such as:
 
 - “Explain this project's Flow and check the datasets for data quality issues.”
+- “Show who recently changed this project and which assets they changed.”
 - “Build a visual pipeline to clean this dataset and train a prediction model.”
 - “Find out why the latest scenario run failed.”
 - “Create a project bundle with the selected data and publish it for deployment.”
