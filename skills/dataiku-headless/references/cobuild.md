@@ -74,6 +74,7 @@ Without native support, keep a local plan and consult Cobuild through BUILD with
 Treat Cobuild as the Dataiku implementation expert. Convey intent and evidence, then verify results independently.
 
 - State the outcome or question, relevant object names, inputs, expected outputs, and constraints in plain language. For edits, identify behavior to preserve.
+- Use `conversation_mode` to select BUILD or PLAN. In `message`, describe the task without phrases like “in BUILD mode.”
 - Preserve explicit user requirements, including names, formats, and implementation choices. Otherwise leave recipe types, intermediate assets, formulas, processors, engines, and configuration fields to Cobuild. Add technical instructions only for verified constraints, explaining why; if specifying a recipe type, prefer visual unless the user requests code.
 - Separate observations from hypotheses. Raw settings may be inactive or mode-dependent; ask Cobuild to assess uncertain behavior and reassess assumptions when its findings conflict with them.
 - Keep each turn focused on one outcome, which may span several assets. Split large work into meaningful milestones. After a timeout, inspect saved state and request only remaining work.
