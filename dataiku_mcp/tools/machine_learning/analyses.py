@@ -98,24 +98,28 @@ async def list_ml_analyses(
                 continue
             analysis_id = analysis_item["analysisId"]
             analysis = project.get_analysis(analysis_id)
+            tasks = analysis.list_ml_tasks().get("mlTasks") or []
+            if not tasks:
+                continue
             analysis_definition = analysis.get_definition().get_raw()
-            task_ref = require_single_ml_task(analysis)
-            mltask_id = task_ref["mlTaskId"]
-            mltask = analysis.get_ml_task(mltask_id)
-            settings = mltask.get_settings()
-            analyses.append(
-                build_ml_task_summary(
-                    project_key=project_key,
-                    analysis_id=analysis_id,
-                    analysis_name=analysis_definition.get("name"),
-                    input_dataset=analysis_item.get("inputDataset"),
-                    mltask_id=mltask_id,
-                    mltask=mltask,
-                    settings=settings,
-                    include_feature_details=False,
-                    include_trained_models=False,
+            analysis_name = analysis_definition.get("name")
+            for task_ref in tasks:
+                mltask_id = task_ref["mlTaskId"]
+                mltask = analysis.get_ml_task(mltask_id)
+                settings = mltask.get_settings()
+                analyses.append(
+                    build_ml_task_summary(
+                        project_key=project_key,
+                        analysis_id=analysis_id,
+                        analysis_name=analysis_name,
+                        input_dataset=analysis_item.get("inputDataset"),
+                        mltask_id=mltask_id,
+                        mltask=mltask,
+                        settings=settings,
+                        include_feature_details=False,
+                        include_trained_models=False,
+                    )
                 )
-            )
         return {
             "analyses": columnar(
                 analyses,
