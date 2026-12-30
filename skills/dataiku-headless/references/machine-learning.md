@@ -27,7 +27,7 @@ Data suitability and evaluation context matter before model selection. Inspect t
 ## Inspection Workflow
 
 1. Use `./datasets.md` to inspect the source dataset's schema, quality signals, sample size, and potential leakage before interpreting or requesting ML work.
-2. Use `list_ml_analyses` when analysis discovery, comparison, or reuse context matters. For a known analysis, use `get_ml_analysis_summary` and `get_ml_analysis_settings` directly.
+2. Use `list_ml_analyses` when analysis discovery, comparison, or reuse context matters. It returns one row per ML task and omits analyses without a task; `get_ml_analysis_summary`, `get_ml_analysis_settings`, `list_ml_analysis_models`, and `get_ml_model_details` require an analysis with exactly one ML task. For a known single-task analysis, use `get_ml_analysis_summary` and `get_ml_analysis_settings` directly.
 3. Use `list_ml_analysis_models` and `get_ml_model_details` to inspect candidate trained models, their evaluation results, and feature behavior.
 4. Use `list_saved_models`, `list_saved_model_versions`, and `get_saved_model_version_details` to inspect deployed models and versions.
 5. When training, deployment, or retraining is already in progress, use `./jobs.md` to supervise the existing job.
